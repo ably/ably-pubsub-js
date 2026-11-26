@@ -15,6 +15,7 @@
  * | `Message.fromEncoded()`                    | [`decodeEncryptedMessage()`](../functions/modular.decodeEncryptedMessage.html)     |
  * | `Message.fromEncodedArray()`               | [`decodeMessages()`](../functions/modular.decodeMessages.html)                     |
  * | `Message.fromEncodedArray()`               | [`decodeEncryptedMessages()`](../functions/modular.decodeEncryptedMessages.html)   |
+ * | `Message.applyPatch()`                     | [`applyMessagePatch()`](../functions/modular.applyMessagePatch.html)               |
  * | `PresenceMessage.fromEncoded()`            | [`decodePresenceMessage()`](../functions/modular.decodePresenceMessage.html)       |
  * | `PresenceMessage.fromEncoded()`            | [`decodeEncryptedPresenceMessage()`](../functions/modular.decodeEncryptedPresenceMessage.html)       |
  * | `PresenceMessage.fromEncodedArray()`       | [`decodeEncryptedPresenceMessages()`](../functions/modular.decodeEncryptedPresenceMessages.html)     |
@@ -45,6 +46,7 @@ export declare const decodeMessage: typeof MessageClass.fromEncoded;
 export declare const decodeEncryptedMessage: typeof MessageClass.fromEncoded;
 export declare const decodeMessages: typeof MessageClass.fromEncodedArray;
 export declare const decodeEncryptedMessages: typeof MessageClass.fromEncodedArray;
+export declare const applyMessagePatch: typeof MessageClass.applyPatch;
 export declare const decodePresenceMessage: typeof PresenceMessageClass.fromEncoded;
 export declare const decodePresenceMessages: typeof PresenceMessageClass.fromEncodedArray;
 export declare const decodeEncryptedPresenceMessage: typeof PresenceMessageClass.fromEncoded;

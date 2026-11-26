@@ -392,7 +392,7 @@ export declare interface HttpChannel {
    */
   appendMessage(message: Message, operation?: MessageOperation, options?: PublishOptions): Promise<UpdateDeleteResult>;
   /**
-   * Patches an existing message: atomically sets, appends to or removes values inside its JSON `data`, and sets or removes its headers. Only the `patches` field changes the message. Subscribers receive the patch as a `message.patch`, and apply it to their copy with {@link Message.applyPatch}.
+   * Patches an existing message: atomically sets, appends to or removes values inside its JSON `data`, and sets or removes its headers. Only the `patches` field changes the message. Subscribers receive the patch as a `message.patch`, and apply it to their copy with {@link Message.applyPatch}. Patches cannot be encrypted, so this fails on a channel with a `cipher`; use `updateMessage` there instead.
    *
    * The channel must be configured to allow message appends, enabled by a [rule](https://ably.com/docs/channels#rules).
    *

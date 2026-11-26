@@ -2590,7 +2590,7 @@ export declare interface RealtimeChannel extends EventEmitter<channelEventCallba
    */
   appendMessage(message: Message, operation?: MessageOperation, options?: PublishOptions): Promise<UpdateDeleteResult>;
   /**
-   * Patches an existing message: atomically sets, appends to or removes values inside its JSON `data`, and sets or removes its headers. Only the `patches` field changes the message. Subscribers receive the patch as a `message.patch`, and apply it to their copy with {@link Message.applyPatch}.
+   * Patches an existing message: atomically sets, appends to or removes values inside its JSON `data`, and sets or removes its headers. Only the `patches` field changes the message. Subscribers receive the patch as a `message.patch`, and apply it to their copy with {@link Message.applyPatch}. Patches cannot be encrypted, so this fails on a channel with a `cipher`; use `updateMessage` there instead.
    *
    * The channel must be configured to allow message appends, enabled by a [rule](https://ably.com/docs/channels#rules).
    *
@@ -2899,7 +2899,7 @@ export interface MessagePatchUserClaimOperation {
  */
 export interface MessagePatchDataOperation {
   /**
-   * The operation: `set` puts a value at the location, `append` adds a string to the end of a string (or binary to the end of binary `data`), and `remove` deletes a field of an object or an element of an array.
+   * The operation: `set` puts a value at the location, `append` adds a string to the end of a string, and `remove` deletes a field of an object or an element of an array.
    */
   op: 'set' | 'append' | 'remove';
   /**
@@ -2907,11 +2907,11 @@ export interface MessagePatchDataOperation {
    */
   path?: string;
   /**
-   * The value the operation uses. When publishing, objects, arrays, numbers, booleans and `null` are sent as JSON values. On a received patch, a JSON value stays as JSON text, with an `encoding` of `json`, so that you can parse it into the type of the field it changes.
+   * The value the operation uses, which depends on `op`: for `set`, a string or any JSON value, including an object, array, number, boolean or `null`; for `append`, a string; and for `remove`, none. It cannot be binary. When publishing, a `set` value that is not a string is sent as JSON text, with an `encoding` of `json`, and `patchMessage` fails with code 40000 for data that does not suit `op`. On a received patch, a JSON value stays as JSON text, with an `encoding` of `json`, so that you can parse it into the type of the field it changes.
    */
   data?: any;
   /**
-   * `json` if `data` is JSON text, and otherwise typically empty, as the SDK encodes and decodes `data` as it does a message's `data`.
+   * `json` if `data` is JSON text, and otherwise empty. No other encoding is allowed.
    */
   encoding?: string;
 }

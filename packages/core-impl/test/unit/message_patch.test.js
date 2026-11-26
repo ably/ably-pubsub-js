@@ -24,7 +24,7 @@ define(['chai', 'ably'], function (chai, Ably) {
   }
 
   describe('Message.applyPatch', function () {
-    it('decodes message.patch and its operations, keeping JSON values as text', async function () {
+    it('decodes message.patch, leaving its operations as received', async function () {
       const patch = await decodePatch({
         data: [
           { op: 'set', path: '/a', data: '{"b":1}', encoding: 'json' },
@@ -37,8 +37,7 @@ define(['chai', 'ably'], function (chai, Ably) {
       expect(patch.action).to.equal('message.patch');
       const ops = patch.patches.data;
       expect(ops[0]).to.deep.equal({ op: 'set', path: '/a', data: '{"b":1}', encoding: 'json' });
-      expect(Buffer.from(ops[1].data)).to.deep.equal(Buffer.from([1, 2]));
-      expect(ops[1].encoding).to.equal(undefined);
+      expect(ops[1]).to.deep.equal({ op: 'set', path: '/c', data: 'AQI=', encoding: 'base64' });
       expect(ops[2]).to.deep.equal({ op: 'append', path: '/d', data: 'text' });
     });
 
@@ -49,7 +48,7 @@ define(['chai', 'ably'], function (chai, Ably) {
         patches: {
           data: [
             { op: 'set', path: '/a', data: { b: 1 } },
-            { op: 'set', path: '/c', data: Buffer.from([1, 2]) },
+            { op: 'set', path: '/c', data: 'text' },
             { op: 'remove', path: '/d' },
           ],
         },
@@ -59,7 +58,7 @@ define(['chai', 'ably'], function (chai, Ably) {
       expect(wire.action).to.equal(6);
       expect(wire.patches.data).to.deep.equal([
         { op: 'set', path: '/a', data: '{"b":1}', encoding: 'json' },
-        { op: 'set', path: '/c', data: 'AQI=', encoding: 'base64' },
+        { op: 'set', path: '/c', data: 'text' },
         { op: 'remove', path: '/d' },
       ]);
     });
@@ -174,10 +173,6 @@ define(['chai', 'ably'], function (chai, Ably) {
       const append = await decodePatch({ data: [{ op: 'append', data: ' world' }] });
       expect(Message.applyPatch(await decode({ data: 'hello' }), append).data).to.equal('hello world');
 
-      const appendBinary = await decodePatch({ data: [{ op: 'append', data: 'Aw==', encoding: 'base64' }] });
-      const binary = await decode({ data: 'AQI=', encoding: 'base64' });
-      expect(Buffer.from(Message.applyPatch(binary, appendBinary).data)).to.deep.equal(Buffer.from([1, 2, 3]));
-
       expect(Message.applyPatch(await decode({}), append).data).to.equal(
         ' world',
         'appending to no data gives the value',
@@ -225,10 +220,96 @@ define(['chai', 'ably'], function (chai, Ably) {
       }
     });
 
-    it('rejects appending to the whole of data that is not a string or binary', async function () {
-      const message = await decode({ data: '{"a":1}', encoding: 'json' });
+    it('rejects appending to the whole of data that is not a string', async function () {
       const patch = await decodePatch({ data: [{ op: 'append', data: 'x' }] });
-      expectError(() => Message.applyPatch(message, patch), 'both be strings or both be binary');
+      for (const message of [
+        await decode({ data: '{"a":1}', encoding: 'json' }),
+        await decode({ data: 'AQI=', encoding: 'base64' }),
+      ]) {
+        expectError(() => Message.applyPatch(message, patch), 'both be strings');
+      }
+    });
+
+    async function encodeOp(op) {
+      const msg = Message.fromValues({ serial: 's1', action: 'message.patch', patches: { data: [op] } });
+      return (await msg.encode({})).patches.data[0];
+    }
+
+    it('rejects sending an operation that cannot be sent', async function () {
+      const cases = [
+        { op: 'set', path: '/c', data: Buffer.from([1, 2]) },
+        { op: 'set', path: '/c', data: 'AQI=', encoding: 'base64' },
+        { op: 'set', path: '/c', data: 'hi', encoding: 'utf-8' },
+        { op: 'set', path: '/c' },
+        { op: 'append', path: '/c', data: Buffer.from([1]) },
+        { op: 'append', path: '/c', data: 1 },
+        { op: 'append', path: '/c' },
+        { op: 'append', path: '/c', data: '"x"', encoding: 'json' },
+        { op: 'remove', path: '/c', data: 'x' },
+        { op: 'remove', path: '/c', encoding: 'json' },
+        { op: 'move', path: '/c' },
+      ];
+      for (const op of cases) {
+        try {
+          await encodeOp(op);
+          expect.fail('expected an error for ' + JSON.stringify(op));
+        } catch (err) {
+          expect(err.code).to.equal(40000, JSON.stringify(op));
+          expect(err.statusCode).to.equal(400);
+        }
+      }
+    });
+
+    it('rejects sending a set value that JSON cannot hold', async function () {
+      for (const data of [BigInt(1), () => {}]) {
+        try {
+          await encodeOp({ op: 'set', path: '/a', data });
+          expect.fail('expected an error');
+        } catch (err) {
+          expect(err.code).to.equal(40013);
+        }
+      }
+    });
+
+    it('sends a set value that is not a string as JSON text, and a remove without data', async function () {
+      const sent = [];
+      for (const op of [
+        { op: 'set', path: '/a', data: { done: true } },
+        { op: 'set', path: '/a', data: [1, 'two'] },
+        { op: 'set', path: '/a', data: 42 },
+        { op: 'set', path: '/a', data: false },
+        { op: 'set', path: '/a', data: null },
+        { op: 'set', path: '/a', data: 'text' },
+        { op: 'set', path: '/a', data: '[1]', encoding: 'json' },
+        { op: 'remove', path: '/a', data: null },
+      ]) {
+        sent.push(await encodeOp(op));
+      }
+      expect(sent).to.deep.equal([
+        { op: 'set', path: '/a', data: '{"done":true}', encoding: 'json' },
+        { op: 'set', path: '/a', data: '[1,"two"]', encoding: 'json' },
+        { op: 'set', path: '/a', data: '42', encoding: 'json' },
+        { op: 'set', path: '/a', data: 'false', encoding: 'json' },
+        { op: 'set', path: '/a', data: 'null', encoding: 'json' },
+        { op: 'set', path: '/a', data: 'text' },
+        { op: 'set', path: '/a', data: '[1]', encoding: 'json' },
+        { op: 'remove', path: '/a' },
+      ]);
+    });
+
+    it('rejects sending again a received operation that cannot be sent', async function () {
+      const patch = await decodePatch({ data: [{ op: 'set', path: '/c', data: 'AQI=', encoding: 'base64' }] });
+      try {
+        await encodeOp(patch.patches.data[0]);
+        expect.fail('expected an error');
+      } catch (err) {
+        expect(err.code).to.equal(40000);
+      }
+    });
+
+    it('keeps a received operation this SDK does not know', async function () {
+      const patch = await decodePatch({ data: [{ op: 'move', path: '/a' }] });
+      expect(patch.patches.data[0]).to.deep.equal({ op: 'move', path: '/a' });
     });
 
     it("sets or removes the claim, takes the patch's version, and ignores the patch's own extras", async function () {

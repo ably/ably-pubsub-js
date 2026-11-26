@@ -5,6 +5,7 @@ import Message, {
   serialize as serializeMessage,
   getMessagesSize,
   encodeArray as encodeMessagesArray,
+  checkPatchable,
 } from '../types/message';
 import ErrorInfo from '../types/errorinfo';
 import { PaginatedResult } from './paginatedresource';
@@ -219,6 +220,7 @@ class HttpChannel {
     params?: Record<string, any>,
   ): Promise<API.UpdateDeleteResult> {
     Logger.logAction(this.logger, Logger.LOG_MICRO, 'HttpChannel.patchMessage()', 'channel = ' + this.name);
+    checkPatchable(this.channelOptions);
     return this.client.http.channelMixin.updateDeleteMessage(this, 'message.patch', message, operation, params);
   }
 

@@ -57,11 +57,18 @@ export function applyPatch<T extends Properties<Message>>(message: T, patch: Pro
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
     try {
+      if (op.encoding && op.encoding !== 'json') {
+        // the SDK leaves such a value as received, so it has no value to apply
+        throw patchError(`its data has the encoding ${JSON.stringify(op.encoding)}; only json is supported`);
+      }
+      if (op.op === 'set' && op.data === undefined) {
+        throw patchError('a set patch operation requires data');
+      }
       if (op.path) {
         data = applyAtPath(data, op);
       } else if (op.op === 'set') {
         // decoded, as a message.update's data would be
-        data = op.encoding === 'json' ? JSON.parse(op.data) : op.data;
+        data = op.encoding === 'json' ? parseWholeData(op.data) : op.data;
         encoding = op.encoding === 'json' ? undefined : op.encoding;
       } else {
         data = applyToWhole(data, encoding, op);
@@ -93,21 +100,36 @@ export function applyPatch<T extends Properties<Message>>(message: T, patch: Pro
   });
 }
 
+/** A message's data holds only a JSON object or array, not any other JSON value */
+function parseWholeData(text: string): object {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw patchError('a set patch operation has data that is not valid JSON');
+  }
+  if (typeof value !== 'object' || value === null) {
+    throw patchError('a set patch operation without a path requires a JSON object or array, or a string');
+  }
+  return value;
+}
+
 function applyToWhole(data: any, encoding: string | null | undefined, op: API.MessagePatchDataOperation): any {
   switch (op.op) {
     case 'append':
-      if (data == null && (typeof op.data === 'string' || Platform.BufferUtils.isBuffer(op.data))) {
+      if (op.encoding) {
+        // a JSON value, which is not a string to append
+        throw patchError('an append patch operation requires data that is a string, not a JSON value');
+      }
+      if (data == null && typeof op.data === 'string') {
         // as with message.append, appending to no data gives the value
         return op.data;
       }
       if (typeof data === 'string' && typeof op.data === 'string' && !encoding) {
         return data + op.data;
       }
-      if (Platform.BufferUtils.isBuffer(data) && Platform.BufferUtils.isBuffer(op.data) && !encoding) {
-        return Platform.BufferUtils.concat([data, op.data]);
-      }
       throw patchError(
-        'an append patch operation without a path requires the message data and the operation data to both be strings or both be binary',
+        'an append patch operation without a path requires the message data and the operation data to both be strings',
       );
     case 'remove':
       throw patchError('a remove patch operation requires a path');
@@ -171,14 +193,45 @@ function cloneObject(obj: Record<string, unknown>): Record<string, unknown> {
 
 // The JSON value an operation sets, as a decoded value
 function decodedValue(op: API.MessagePatchDataOperation): unknown {
-  if (Platform.BufferUtils.isBuffer(op.data)) {
-    // JSON holds binary as base64
-    return Platform.BufferUtils.base64Encode(op.data);
-  }
-  if (op.encoding === 'json' && typeof op.data === 'string') {
-    return JSON.parse(op.data);
+  if (op.encoding === 'json') {
+    return parseJSONValue(op.data);
   }
   return op.data;
+}
+
+// A json-encoded operation value, which must be JSON text
+function parseJSONValue(text: unknown): unknown {
+  if (typeof text !== 'string') {
+    throw patchError('a set patch operation with encoding json requires data that is JSON text');
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw patchError('a set patch operation has data that is not valid JSON');
+  }
+}
+
+// The JSON value an operation sets, as JSON text
+function jsonText(op: API.MessagePatchDataOperation): string {
+  if (op.encoding === 'json') {
+    // checked, so that splicing it in cannot make the message data invalid JSON
+    parseJSONValue(op.data);
+    return op.data;
+  }
+  if (typeof op.data === 'string') {
+    return quote(op.data);
+  }
+  // a JSON value the developer has not yet encoded
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(op.data);
+  } catch {
+    text = undefined;
+  }
+  if (text === undefined) {
+    throw patchError(`a set patch operation has data, of type ${typeof op.data}, that is not a JSON value`);
+  }
+  return text;
 }
 
 // Applies an operation with a path to decoded JSON values, copying each object
@@ -277,7 +330,7 @@ function appendString(value: unknown, op: API.MessagePatchDataOperation, path: s
   if (typeof value !== 'string') {
     throw patchError(`unable to append at path ${JSON.stringify(path)}; the value there is not a string`);
   }
-  if (typeof op.data !== 'string') {
+  if (typeof op.data !== 'string' || op.encoding) {
     throw patchError('an append patch operation with a path requires data that is a string');
   }
   return value + op.data;
@@ -346,21 +399,10 @@ function applyUserClaimOperation(extras: any, op: API.MessagePatchUserClaimOpera
 function applyToText(doc: string, op: API.MessagePatchDataOperation): string {
   const path = op.path!;
   switch (op.op) {
-    case 'set': {
-      if (op.encoding === 'json') {
-        return setText(doc, path, op.data);
-      }
-      if (typeof op.data === 'string') {
-        return setText(doc, path, quote(op.data));
-      }
-      if (Platform.BufferUtils.isBuffer(op.data)) {
-        return setText(doc, path, quote(Platform.BufferUtils.base64Encode(op.data)));
-      }
-      // a JSON value the developer has not yet encoded
-      return setText(doc, path, JSON.stringify(op.data));
-    }
+    case 'set':
+      return setText(doc, path, jsonText(op));
     case 'append': {
-      if (typeof op.data !== 'string') {
+      if (typeof op.data !== 'string' || op.encoding) {
         throw patchError('an append patch operation with a path requires data that is a string');
       }
       const [, loc] = locate(doc, path, 'append');

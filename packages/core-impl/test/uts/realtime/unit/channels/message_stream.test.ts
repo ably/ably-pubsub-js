@@ -1,5 +1,5 @@
 /**
- * Tests for RealtimeChannel.newStream(), RealtimeChannel.adoptStream() and
+ * Tests for RealtimeChannel.newMessageStream(), RealtimeChannel.adoptMessageStream() and
  * MessageStream: sequence numbers on each write, pipelined writes, repairs
  * after a failed write, and how the stream ends.
  *
@@ -46,8 +46,9 @@ describe('uts/realtime/unit/channels/message_stream', function () {
    * Connects a client to a mock server that ACKs each create with
    * MESSAGE_SERIAL, and leaves each mutation for the test to ACK or NACK.
    */
-  async function setup(opts?: { createSerial?: string | null }) {
+  async function setup(opts?: { createSerial?: string | null; attach?: boolean }) {
     const sent: any[] = [];
+    const attaches: any[] = [];
     const mock = new MockWebSocket({
       onConnectionAttempt: (conn) => {
         mock.active_connection = conn;
@@ -55,6 +56,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
       },
       onMessageFromClient: (msg, conn) => {
         if (msg.action === 10) {
+          attaches.push(msg);
           conn!.send_to_client({ action: 11, channel: msg.channel, flags: 0 });
         }
         if (msg.action === 15) {
@@ -74,7 +76,9 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     await new Promise<void>((resolve) => client.connection.once('connected', resolve));
 
     const channel = client.channels.get('test-message-stream', { attachOnSubscribe: false });
-    await channel.attach();
+    if (opts?.attach !== false) {
+      await channel.attach();
+    }
 
     const mutations = () => sent.filter((m) => m.messages[0].action !== CREATE);
     const ack = (pm: any) =>
@@ -88,13 +92,13 @@ describe('uts/realtime/unit/channels/message_stream', function () {
       mock.active_connection!.send_to_client({ action: 2, msgSerial: pm.msgSerial, count: 1, error });
     const waitForMutations = (count: number) => pollUntil(() => mutations().length >= count);
 
-    return { client, channel, sent, mutations, ack, nack, waitForMutations };
+    return { client, channel, sent, attaches, mutations, ack, nack, waitForMutations };
   }
 
-  it('newStream publishes the message and opens a stream on its serial', async function () {
+  it('newMessageStream publishes the message and opens a stream on its serial', async function () {
     const { client, channel, sent } = await setup();
 
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     expect(stream.serial).to.equal(MESSAGE_SERIAL);
     expect(sent.length).to.equal(1);
@@ -104,12 +108,62 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     client.close();
   });
 
-  it('newStream rejects when the publish returns no serial', async function () {
+  it('writes to a channel that was never attached', async function () {
+    const { client, channel, attaches, mutations, ack, waitForMutations } = await setup({ attach: false });
+
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+    stream.append({ data: ' cat' });
+    stream.append({ data: ' sat' });
+    const closing = stream.close();
+    await waitForMutations(2);
+    ack(mutations()[0]);
+    ack(mutations()[1]);
+
+    expect(await closing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    expect(attaches.length).to.equal(0);
+    expect(channel.state).to.equal('initialized');
+    client.close();
+  });
+
+  it('newMessageStream rejects when the connection is closed', async function () {
+    const { client, channel } = await setup({ attach: false });
+    client.close();
+    await new Promise<void>((resolve) => client.connection.once('closed', resolve));
+
+    try {
+      await channel.newMessageStream({ name: 'ai', data: 'The' });
+      expect.fail('newMessageStream should have rejected');
+    } catch (err: any) {
+      expect(err.code).to.equal(80017);
+    }
+  });
+
+  it('stops when the connection closes with writes in flight', async function () {
+    const { client, channel, waitForMutations } = await setup({ attach: false });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+    stream.append({ data: ' cat' });
+    const closing = stream.close();
+    await waitForMutations(1);
+    client.close();
+
+    try {
+      await closing;
+      expect.fail('close should have rejected');
+    } catch (err: any) {
+      expect(err.code).to.equal(80017);
+    }
+    expect(() => stream.append({ data: ' sat' }))
+      .to.throw()
+      .with.property('code', 80017);
+  });
+
+  it('newMessageStream rejects when the publish returns no serial', async function () {
     const { client, channel } = await setup({ createSerial: null });
 
     try {
-      await channel.newStream({ name: 'ai', data: 'The' });
-      expect.fail('newStream should have rejected');
+      await channel.newMessageStream({ name: 'ai', data: 'The' });
+      expect.fail('newMessageStream should have rejected');
     } catch (err: any) {
       expect(err.code).to.equal(40000);
     }
@@ -118,7 +172,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('sends appends without waiting for ACKs, numbered from 1', async function () {
     const { client, channel, mutations, ack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     expect(stream.append({ data: ' cat' })).to.be.undefined;
     stream.append({ data: ' sat' });
@@ -148,7 +202,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('passes the operation through with the sequence added', async function () {
     const { client, channel, mutations, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' }, { description: 'token', metadata: { k: 'v' } });
     await waitForMutations(1);
@@ -163,7 +217,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('repairs a failed append with one update holding the full content', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat', extras: { headers: { step: '1' } } });
     stream.append({ data: ' sat' });
@@ -208,7 +262,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('sends writes made during a repair after it, numbered on from it', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     await waitForMutations(1);
@@ -238,21 +292,22 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('sends the repair again from the stored sequence a 40901 reports', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    // the saved sequence is 4, but the message is at 2
+    const stream = channel.adoptMessageStream({ serial: MESSAGE_SERIAL, data: 'The cat', version: { sequence: 4 } });
 
-    stream.append({ data: ' cat' });
+    stream.append({ data: ' sat' });
     await waitForMutations(1);
-    // the append applied, but its outcome was lost
-    nack(mutations()[0], { message: 'connection lost', code: 80003, statusCode: 500 });
+    nack(mutations()[0], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
     await waitForMutations(2);
-    expect(mutations()[1].messages[0].version.sequence).to.equal(1);
+    expect(mutations()[1].messages[0].version.sequence).to.equal(5);
 
-    nack(mutations()[1], sequenceError(1));
+    // the repair skips past the message's sequence, so realtime refuses it and reports 2
+    nack(mutations()[1], sequenceError(2));
     await waitForMutations(3);
     const repair = mutations()[2].messages[0];
     expect(repair.action).to.equal(UPDATE);
-    expect(repair.version.sequence).to.equal(2);
-    expect(repair.data).to.equal('The cat');
+    expect(repair.version.sequence).to.equal(3);
+    expect(repair.data).to.equal('The cat sat');
 
     const closing = stream.close();
     ack(mutations()[2]);
@@ -262,7 +317,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('repairs from the last ACKed sequence when the failed write reports no stored sequence', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     stream.append({ data: ' sat' });
@@ -285,51 +340,36 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     client.close();
   });
 
-  it('repairs from detail.sequence when it is ahead of the last ACK', async function () {
+  it('repairs from the latest ACK when a write applied though its NACK came back', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     stream.append({ data: ' sat' });
     stream.append({ data: ' down' });
     await waitForMutations(3);
     ack(mutations()[0]);
-    // the second append applied, but its outcome was lost
+    // the second append applied, but the connection lost its outcome
     nack(mutations()[1], { message: 'connection lost', code: 80003, statusCode: 500 });
-    nack(mutations()[2], sequenceError(2));
+    // so the third follows on from it, and applies
+    ack(mutations()[2]);
     await waitForMutations(4);
 
-    expect(mutations()[3].messages[0].version.sequence).to.equal(3);
+    const repair = mutations()[3].messages[0];
+    expect(repair.version.sequence).to.equal(4);
+    expect(repair.data).to.equal('The cat sat down');
 
     ack(mutations()[3]);
     await flushAsync();
     stream.append({ data: '.' });
     await waitForMutations(5);
-    expect(mutations()[4].messages[0].version.sequence).to.equal(4);
-    client.close();
-  });
-
-  it('repairs from a write ACKed after a 40901 in the same batch', async function () {
-    const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
-
-    stream.append({ data: ' cat' });
-    stream.append({ data: ' sat' });
-    await waitForMutations(2);
-    // a resent copy of the first append, which had already applied
-    nack(mutations()[0], sequenceError(1));
-    ack(mutations()[1]);
-    await waitForMutations(3);
-
-    const repair = mutations()[2].messages[0];
-    expect(repair.version.sequence).to.equal(3);
-    expect(repair.data).to.equal('The cat sat');
+    expect(mutations()[4].messages[0].version.sequence).to.equal(5);
     client.close();
   });
 
   it('goes back to an earlier stored sequence that a 40901 reports', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     stream.append({ data: ' sat' });
@@ -355,7 +395,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('goes back to an earlier stored sequence that a 40901 on a repair reports', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     stream.append({ data: ' sat' });
@@ -381,7 +421,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('ignores a 40901 whose detail.sequence is not a number', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     stream.append({ data: ' sat' });
@@ -397,7 +437,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('stops when a repair fails, and the next write throws the error', async function () {
     const { client, channel, mutations, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
     const denied = { message: 'permission denied', code: 40160, statusCode: 401 };
 
     stream.append({ data: ' cat' });
@@ -427,7 +467,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('sends an ephemeral append without a sequence and leaves it out of a repair', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' (thinking)', extras: { ephemeral: true } });
     stream.append({ data: ' cat' });
@@ -451,7 +491,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('flush waits for the writes so far and keeps the stream open', async function () {
     const { client, channel, mutations, ack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     const flushing = stream.flush();
@@ -474,7 +514,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('close appends its message last, and returns the same promise when called again', async function () {
     const { client, channel, mutations, ack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     const closing = stream.close({ extras: { headers: { status: 'done' } } });
@@ -497,7 +537,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('abort rejects a pending close, ignores outcomes and refuses writes', async function () {
     const { client, channel, mutations, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     const closing = stream.close();
@@ -522,7 +562,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('abort sends its message as an update without a sequence, and does not wait for it', async function () {
     const { client, channel, mutations, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     const closing = stream.close();
@@ -559,7 +599,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
   it('abort sends its message after the stream stopped on an error', async function () {
     const { client, channel, mutations, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
     const denied = { message: 'permission denied', code: 40160, statusCode: 401 };
 
     stream.append({ data: ' cat' });
@@ -589,9 +629,9 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     client.close();
   });
 
-  it('delete ends the stream, and a repair sends the delete again', async function () {
+  it('delete ends the stream, and a repair sends the delete with the full content', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     stream.append({ data: ' cat' });
     stream.delete();
@@ -608,6 +648,8 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     const repair = mutations()[2].messages[0];
     expect(repair.action).to.equal(DELETE);
     expect(repair.version.sequence).to.equal(1);
+    // the failed append's text is in the repair, since a deleted message keeps its data
+    expect(repair.data).to.equal('The cat');
 
     const closing = stream.close();
     ack(mutations()[2]);
@@ -615,9 +657,166 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     client.close();
   });
 
+  it('message holds the acknowledged writes, with the sequence of the last one', async function () {
+    const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+    expect(stream.message).to.deep.equal({
+      serial: MESSAGE_SERIAL,
+      name: 'ai',
+      data: 'The',
+      extras: undefined,
+      version: { sequence: 0 },
+    });
+
+    stream.append({ data: ' cat', extras: { headers: { step: '1' } } });
+    stream.append({ data: ' sat' });
+    stream.append({ data: '…', extras: { ephemeral: true } });
+    await waitForMutations(3);
+    // writes in flight are left out
+    expect(stream.message.data).to.equal('The');
+    expect(stream.message.version).to.deep.equal({ sequence: 0 });
+
+    ack(mutations()[0]);
+    await flushAsync();
+    expect(stream.message).to.deep.equal({
+      serial: MESSAGE_SERIAL,
+      name: 'ai',
+      data: 'The cat',
+      extras: { headers: { step: '1' } },
+      version: { sequence: 1 },
+    });
+
+    nack(mutations()[1], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
+    ack(mutations()[2]);
+    await waitForMutations(4);
+    // nothing new is acknowledged until the repair applies
+    expect(stream.message.data).to.equal('The cat');
+    ack(mutations()[3]);
+    await flushAsync();
+    expect(stream.message.version).to.deep.equal({ sequence: 2 });
+    expect(stream.message.data).to.equal('The cat sat');
+    client.close();
+  });
+
+  it('message holds every write after a flush', async function () {
+    const { client, channel, mutations, ack, waitForMutations } = await setup();
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+    stream.append({ data: ' cat' });
+    stream.append({ data: ' sat' });
+    const flushing = stream.flush();
+    await waitForMutations(2);
+    ack(mutations()[0]);
+    ack(mutations()[1]);
+    await flushing;
+
+    expect(stream.message.data).to.equal('The cat sat');
+    expect(stream.message.version).to.deep.equal({ sequence: 2 });
+    client.close();
+  });
+
+  it("applies a delete's own fields to the content", async function () {
+    const { client, channel, mutations, ack, waitForMutations } = await setup();
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+    stream.append({ data: ' cat' });
+    stream.delete({ extras: { headers: { status: 'deleted' } } });
+    await waitForMutations(2);
+    ack(mutations()[0]);
+    ack(mutations()[1]);
+    await stream.close();
+
+    expect(mutations()[1].messages[0].action).to.equal(DELETE);
+    expect(stream.message.data).to.equal('The cat');
+    expect(stream.message.extras).to.deep.equal({ headers: { status: 'deleted' } });
+    expect(stream.message.version).to.deep.equal({ sequence: 2 });
+    client.close();
+  });
+
+  it('does not let an ephemeral write that fails to send confirm an earlier write', async function () {
+    const { client, channel, mutations, ack, waitForMutations } = await setup();
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+    stream.append({ data: ' cat' });
+    // a number can't be encoded, so this write fails before it is sent
+    stream.append({ data: 42 as any, extras: { ephemeral: true } });
+    let flushed = false;
+    const flushing = stream.flush().then((result: any) => {
+      flushed = true;
+      return result;
+    });
+    await waitForMutations(1);
+    await flushAsync();
+
+    expect(mutations().length).to.equal(1);
+    expect(flushed).to.equal(false);
+    expect(stream.message.data).to.equal('The');
+
+    ack(mutations()[0]);
+    expect(await flushing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    expect(stream.message.data).to.equal('The cat');
+    expect(stream.message.version).to.deep.equal({ sequence: 1 });
+    client.close();
+  });
+
+  it('repairs an earlier write that fails after an ephemeral write failed to send', async function () {
+    const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+    stream.append({ data: ' cat' });
+    stream.append({ data: 42 as any, extras: { ephemeral: true } });
+    const flushing = stream.flush();
+    await waitForMutations(1);
+    await flushAsync();
+
+    nack(mutations()[0], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
+    await waitForMutations(2);
+    const repair = mutations()[1].messages[0];
+    expect(repair.action).to.equal(UPDATE);
+    expect(repair.version.sequence).to.equal(1);
+    expect(repair.data).to.equal('The cat');
+
+    ack(mutations()[1]);
+    await flushing;
+    expect(stream.message.data).to.equal('The cat');
+    client.close();
+  });
+
+  it('ends the stream when close refuses its final message, and rejects once earlier writes settle', async function () {
+    const { client, channel, mutations, ack, waitForMutations } = await setup();
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+    let finished = false;
+    (stream as any).finished.then(() => (finished = true));
+
+    stream.append({ data: ' cat' });
+    const closing = stream.close({ data: new Uint8Array([1]) });
+    closing.catch(() => {});
+
+    expect(stream.close()).to.equal(closing);
+    expect(() => stream.append({ data: ' sat' }))
+      .to.throw()
+      .with.property('code', 40000);
+    await waitForMutations(1);
+    await flushAsync();
+    expect(finished).to.equal(false);
+
+    ack(mutations()[0]);
+    try {
+      await closing;
+      expect.fail('close should have rejected');
+    } catch (err: any) {
+      expect(err.code).to.equal(40003);
+    }
+    await flushAsync();
+    expect(finished).to.equal(true);
+    // the refused message is never sent
+    expect(mutations().length).to.equal(1);
+    client.close();
+  });
+
   it('refuses an append whose data type does not match the message data', async function () {
     const { client, channel, mutations } = await setup();
-    const stream = await channel.newStream({ name: 'ai', data: 'The' });
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
     expect(() => stream.append({ data: new Uint8Array([1, 2]) }))
       .to.throw()
@@ -627,7 +826,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     client.close();
   });
 
-  describe('adoptStream', function () {
+  describe('adoptMessageStream', function () {
     it('carries on from a message, and makes no request', async function () {
       const httpMock = new MockHttpClient({
         onConnectionAttempt: (conn) => conn.respond_with_success(),
@@ -636,7 +835,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
       installMockHttp(httpMock);
       const { client, channel, mutations, nack, waitForMutations } = await setup();
 
-      const stream = channel.adoptStream({
+      const stream = channel.adoptMessageStream({
         serial: MESSAGE_SERIAL,
         name: 'ai',
         data: 'The cat',
@@ -660,61 +859,81 @@ describe('uts/realtime/unit/channels/message_stream', function () {
       client.close();
     });
 
+    it('carries on from the message of a stream that stopped', async function () {
+      const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+      stream.append({ data: ' cat' });
+      await waitForMutations(1);
+      ack(mutations()[0]);
+      stream.append({ data: ' sat' });
+      await waitForMutations(2);
+      nack(mutations()[1], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
+      await waitForMutations(3);
+      nack(mutations()[2], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
+      try {
+        await stream.flush();
+        expect.fail('flush should have rejected');
+      } catch (err: any) {
+        expect(err.code).to.equal(42910);
+      }
+      // ' sat' never applied, so it's left out
+      expect(stream.message.data).to.equal('The cat');
+      expect(stream.message.version).to.deep.equal({ sequence: 1 });
+
+      const adopted = channel.adoptMessageStream(stream.message);
+      adopted.append({ data: ' down' });
+      await waitForMutations(4);
+      expect(mutations()[3].messages[0].version.sequence).to.equal(2);
+
+      ack(mutations()[3]);
+      await adopted.flush();
+      expect(adopted.message.data).to.equal('The cat down');
+      expect(adopted.message.version).to.deep.equal({ sequence: 2 });
+      client.close();
+    });
+
+    it('carries on from a message taken while a write was in flight, when that write never applies', async function () {
+      const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+      stream.append({ data: ' cat' });
+      await waitForMutations(1);
+      // the checkpoint holds what realtime has acknowledged, and ' cat' never arrives
+      const checkpoint = stream.message;
+      stream.abort();
+
+      const adopted = channel.adoptMessageStream(checkpoint);
+      adopted.append({ data: ' sat' });
+      await waitForMutations(2);
+      expect(mutations()[1].messages[0].version.sequence).to.equal(1);
+
+      // ' cat' is lost, and the aborted stream ignores its outcome
+      nack(mutations()[0], { message: 'connection lost', code: 80003, statusCode: 500 });
+      ack(mutations()[1]);
+      await adopted.flush();
+      // the adopted stream's content matches what realtime stores
+      expect(adopted.message.data).to.equal('The sat');
+      client.close();
+    });
+
     it('treats a message with no version.sequence as sequence 0', async function () {
       const { client, channel, mutations, waitForMutations } = await setup();
 
-      const stream = channel.adoptStream({ serial: MESSAGE_SERIAL, data: 'The cat' });
+      const stream = channel.adoptMessageStream({ serial: MESSAGE_SERIAL, data: 'The cat' });
       stream.append({ data: ' sat' });
       await waitForMutations(1);
       expect(mutations()[0].messages[0].version.sequence).to.equal(1);
       client.close();
     });
 
-    it('carries on from a serial, sequence and content', async function () {
-      const { client, channel, mutations, nack, waitForMutations } = await setup();
-
-      const stream = channel.adoptStream(MESSAGE_SERIAL, 4, { name: 'ai', data: 'The cat' });
-
-      expect(stream.serial).to.equal(MESSAGE_SERIAL);
-      stream.append({ data: ' sat' });
-      await waitForMutations(1);
-      expect(mutations()[0].messages[0].version.sequence).to.equal(5);
-
-      nack(mutations()[0], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
-      await waitForMutations(2);
-      const repair = mutations()[1].messages[0];
-      expect(repair.version.sequence).to.equal(5);
-      expect(repair.name).to.equal('ai');
-      expect(repair.data).to.equal('The cat sat');
-      client.close();
-    });
-
     it('throws 40003 on a message without a serial or with an invalid sequence', async function () {
       const { client, channel } = await setup();
 
-      expect(() => channel.adoptStream({ data: 'The cat', version: { sequence: 4 } }))
+      expect(() => channel.adoptMessageStream({ data: 'The cat', version: { sequence: 4 } }))
         .to.throw()
         .with.property('code', 40003);
-      expect(() => channel.adoptStream({ serial: MESSAGE_SERIAL, version: { sequence: -1 } }))
-        .to.throw()
-        .with.property('code', 40003);
-      client.close();
-    });
-
-    it('throws 40003 on an invalid serial, sequence or content', async function () {
-      const { client, channel } = await setup();
-      const adopt = channel.adoptStream as (...args: any[]) => any;
-
-      expect(() => adopt.call(channel, '', 4, { data: 'The cat' }))
-        .to.throw()
-        .with.property('code', 40003);
-      expect(() => adopt.call(channel, MESSAGE_SERIAL, undefined, { data: 'The cat' }))
-        .to.throw()
-        .with.property('code', 40003);
-      expect(() => adopt.call(channel, MESSAGE_SERIAL, 1.5, { data: 'The cat' }))
-        .to.throw()
-        .with.property('code', 40003);
-      expect(() => adopt.call(channel, MESSAGE_SERIAL, 4))
+      expect(() => channel.adoptMessageStream({ serial: MESSAGE_SERIAL, version: { sequence: -1 } }))
         .to.throw()
         .with.property('code', 40003);
       client.close();

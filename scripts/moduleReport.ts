@@ -293,6 +293,7 @@ async function checkBaseRealtimeFiles() {
     'src/common/lib/client/channelstatechange.ts',
     'src/common/lib/client/connection.ts',
     'src/common/lib/client/connectionstatechange.ts',
+    'src/common/lib/client/messagestream.ts',
     'src/common/lib/client/realtimechannel.ts',
     'src/common/lib/transport/connectionerrors.ts',
     'src/common/lib/transport/connectionmanager.ts',

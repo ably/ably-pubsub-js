@@ -9,6 +9,8 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # The prod-ably-sdk-cdn role only trusts jobs running in this environment
+    environment: cdn-release
     # These permissions are necessary to run the configure-aws-credentials action
     permissions:
       id-token: write

@@ -2,6 +2,7 @@ import * as API from '@ably/pubsub-core/api';
 import ErrorInfo from '../types/errorinfo';
 import Message from '../types/message';
 import Logger from '../util/logger';
+import { isNil } from '../util/utils';
 import Platform from '../../platform';
 import type RealtimeChannel from './realtimechannel';
 
@@ -11,15 +12,11 @@ type MutationAction = 'message.update' | 'message.delete' | 'message.append';
 export type SequencedOperation = API.MessageOperation & { sequence?: number };
 
 /**
- * The fields of the stored message that the stream's writes change, as the
- * server holds them once every write the producer made has applied. A repair
- * publishes them as one update.
+ * The fields of the stored message that the stream's writes change, as
+ * realtime holds them once every write the producer made has applied. A repair
+ * publishes them as one update, or as one delete once the stream has deleted its message.
  */
-export interface StreamContent {
-  name?: string;
-  data?: any;
-  extras?: any;
-}
+export type StreamContent = Pick<API.Message, 'name' | 'data' | 'extras'>;
 
 interface Write {
   action: MutationAction;
@@ -27,8 +24,18 @@ interface Write {
   operation?: API.MessageOperation;
   /** The write's place in the order the producer made them, from 1. */
   index: number;
-  /** The server doesn't store an ephemeral write, so it carries no sequence and a repair doesn't include it. */
+  /** Realtime doesn't store an ephemeral write, so the write doesn't carry a sequence and a repair doesn't include it. */
   ephemeral: boolean;
+}
+
+/** A write sent and waiting in the queue for its outcome, and for the outcomes of the writes sent before it. */
+interface Sent {
+  write: Write;
+  /** The version.sequence the write was sent with, or undefined for an ephemeral write. */
+  sequence?: number;
+  settled: boolean;
+  /** Why the write failed, once it has settled. */
+  err?: ErrorInfo;
 }
 
 interface Waiter {
@@ -38,16 +45,19 @@ interface Waiter {
 }
 
 /**
- * How many times a repair is sent. A repair sent again after a 40901 uses the
- * stored sequence that 40901 reported. That happens when a write applied though
- * its outcome was lost, such as when the connection is lost before its ACK
- * arrives.
+ * How many times a repair is sent. Realtime acknowledges a repair whose sequence
+ * the message has already reached without applying it, so the stream numbers a
+ * repair from the stored sequence the outcomes reported. When the write that
+ * failed didn't report one, the stream numbers the repair one past the last
+ * sequence it sent, which the message can't be past. Realtime refuses a repair
+ * whose sequence skips past the message's with 40901, and the stream sends it
+ * again from the stored sequence that 40901 reports.
  */
 const MAX_REPAIR_ATTEMPTS = 3;
 
 /**
  * Returns the stored sequence that a 40901 reports in error.detail.sequence, or
- * undefined for any other error. The server chose the code, and it isn't
+ * undefined for any other error. Realtime chose the code, and it isn't
  * registered in ErrorCode yet, so it's read as a plain number.
  */
 function storedSequence(err: ErrorInfo): number | undefined {
@@ -55,29 +65,32 @@ function storedSequence(err: ErrorInfo): number | undefined {
   if (code !== 40901) {
     return undefined;
   }
-  const sequence = Number(err.detail?.sequence);
-  return Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined;
+  // Number('') and Number(null) are 0, so only digits count as a sequence
+  const detail: unknown = err.detail?.sequence;
+  if (typeof detail !== 'string' || !/^\d+$/.test(detail)) {
+    return undefined;
+  }
+  const sequence = Number(detail);
+  return Number.isSafeInteger(sequence) ? sequence : undefined;
 }
 
+// realtime treats a message as ephemeral only when extras.ephemeral is true
 function isEphemeral(message: API.Message): boolean {
-  return !!message.extras?.ephemeral;
-}
-
-function isNil(value: unknown): value is null | undefined {
-  return value === null || value === undefined;
+  return message.extras?.ephemeral === true;
 }
 
 /**
  * Writes the updates, deletes and appends to one message, numbering each with
- * version.sequence (see AITDR-040 and AITDR-043). The server applies a
+ * version.sequence (see AITDR-040 and AITDR-043). Realtime applies a
  * sequenced write only if its sequence is exactly one more than the stored
- * sequence, so a write that fails makes every later one fail too, and nothing
- * lands out of order or twice.
+ * sequence, so a write that fails makes every later one fail too, and realtime
+ * never applies one out of order or twice.
  *
  * Writes are sent as they're made and never awaited one by one. The stream
  * keeps the content the stored message should hold. When a write fails, the
  * stream waits for the outcome of every write already sent. It then publishes
- * that content as one update, numbered from the stored sequence the outcomes
+ * that content as one update, or as one delete once the stream has deleted its
+ * message, numbered from the stored sequence the outcomes
  * reported, and sends the writes the producer made meanwhile after it.
  */
 export class MessageStream implements API.MessageStream {
@@ -91,23 +104,40 @@ export class MessageStream implements API.MessageStream {
   private sent: number;
   /** How many writes the producer has made. */
   private issued = 0;
-  /** The stored message holds every write up to this index. */
+  /** Every write up to this index has settled, and the stored message holds the ones that aren't ephemeral. */
   private confirmed = 0;
-  /** Writes sent with no outcome yet. A repair isn't counted. */
-  private inflight = 0;
-  /** Writes made while a repair is needed or under way, sent after it. */
+  /**
+   * Writes sent and not yet processed, in the order they were sent. The stream processes a write's
+   * outcome only once it has processed every write before it, so a later outcome never confirms an
+   * earlier write that hasn't settled. The stream sends a repair outside the queue.
+   */
+  private queue: Sent[] = [];
+  /**
+   * Writes made while a repair is needed or under way. A repair attempt carries the content of the
+   * ones held when it starts, so those aren't sent. The stream sends the ones made while an attempt
+   * is in flight after it succeeds.
+   */
   private held: Write[] = [];
   private repairNeeded = false;
   private repairing = false;
-  /** The operation of the latest stored write, which a repair carries. */
+  /** Set when a write failed without reporting the stored sequence, so the stream can't trust `stored`. */
+  private storedUnknown = false;
+  /** The operation of the latest write that isn't ephemeral, which a repair carries. */
   private lastOperation?: API.MessageOperation;
-  /** The delete that ended the message, which a repair sends again. */
+  /** Set once the stream deletes its message, so a repair is sent as a delete and the stream refuses more writes. */
   private deletion?: Write;
   private closing?: Promise<API.MessageStreamResult>;
   private aborted = false;
   /** The error a repair couldn't fix, which stops the stream. */
   private error?: ErrorInfo;
   private waiters: Waiter[] = [];
+  /**
+   * Settles when the stream finishes: when close() settles, when abort() is called, or when the
+   * stream stops on an error it can't repair. It never rejects. The server channel pool counts the
+   * stream as in flight on its channel until it settles. It isn't in the public types.
+   */
+  readonly finished: Promise<void>;
+  private finish!: () => void;
 
   constructor(channel: RealtimeChannel, serial: string, content: StreamContent, sequence: number) {
     this.channel = channel;
@@ -116,6 +146,20 @@ export class MessageStream implements API.MessageStream {
     this.content = { ...content };
     this.stored = sequence;
     this.sent = sequence;
+    this.finished = new Promise((resolve) => {
+      this.finish = resolve;
+    });
+  }
+
+  // the content and stored sequence match once flush() resolves, and until the next write
+  get message(): API.Message {
+    return {
+      serial: this.serial,
+      name: this.content.name,
+      data: this.content.data,
+      extras: this.content.extras,
+      version: { sequence: this.stored },
+    };
   }
 
   append(message: API.Message, operation?: API.MessageOperation): void {
@@ -146,6 +190,13 @@ export class MessageStream implements API.MessageStream {
     this.throwIfNotWritable('delete');
     const msg = message ?? {};
     const ephemeral = isEphemeral(msg);
+    if (!ephemeral) {
+      // a delete is soft, so the deleted message keeps the content, and the delete's own fields replace the matching ones
+      this.patch(msg);
+      if (!isNil(msg.data)) {
+        this.content.data = msg.data;
+      }
+    }
     const write = this.write({ action: 'message.delete', message: msg, operation, ephemeral });
     if (!ephemeral) {
       this.deletion = write;
@@ -165,15 +216,19 @@ export class MessageStream implements API.MessageStream {
   // not async, so that a second call returns the first call's promise
   close(message?: API.Message, operation?: API.MessageOperation): Promise<API.MessageStreamResult> {
     if (!this.closing) {
+      let refused: unknown;
       try {
         if (message) {
           this.append(message, operation);
         }
       } catch (err) {
-        return Promise.reject(err);
+        refused = err;
       }
       Logger.logAction(this.logger, Logger.LOG_MICRO, 'MessageStream.close()', 'serial = ' + this.serial);
-      this.closing = this.flush();
+      // a refused final message still ends the stream, and close rejects with the refusal error once the writes before it settle
+      const flushed = this.flush();
+      this.closing = refused === undefined ? flushed : flushed.then(() => Promise.reject(refused));
+      this.closing.then(this.finish, this.finish);
     }
     return this.closing;
   }
@@ -190,6 +245,7 @@ export class MessageStream implements API.MessageStream {
     );
     const stopped = !!this.error;
     this.aborted = true;
+    this.finish();
     this.held = [];
     if (message) {
       this.sendAbortMessage(message, operation);
@@ -201,9 +257,10 @@ export class MessageStream implements API.MessageStream {
   }
 
   /**
-   * Sends abort()'s message as an update with no sequence, so that the server
-   * applies it whatever sequence it holds: after a failed write the stream
-   * doesn't know it. Its outcome isn't awaited, and a failure is only logged.
+   * Sends abort()'s message as an update with no sequence, so that realtime
+   * applies it whatever sequence the message holds. After a failed write, the
+   * stream doesn't know the message's sequence. The stream doesn't wait for the
+   * outcome, and only logs a failure.
    */
   private sendAbortMessage(message: API.Message, operation?: API.MessageOperation): void {
     this.channel
@@ -219,7 +276,13 @@ export class MessageStream implements API.MessageStream {
   }
 
   private write(fields: Omit<Write, 'index'>): Write {
-    const write: Write = { ...fields, index: ++this.issued };
+    // copied when the write is made, as the channel methods do, since a held write is sent later
+    const write: Write = {
+      ...fields,
+      message: { ...fields.message },
+      operation: fields.operation && { ...fields.operation },
+      index: ++this.issued,
+    };
     if (!write.ephemeral) {
       this.lastOperation = write.operation;
     }
@@ -233,39 +296,57 @@ export class MessageStream implements API.MessageStream {
 
   private send(write: Write): void {
     const sequence = write.ephemeral ? undefined : ++this.sent;
-    // the server refuses a sequence on an ephemeral write
+    // realtime refuses a sequence on an ephemeral write
     const operation = sequence === undefined ? write.operation : { ...write.operation, sequence };
-    this.inflight++;
+    const sent: Sent = { write, sequence, settled: false };
+    this.queue.push(sent);
     this.channel
       .sendUpdate(Message.fromValues({ ...write.message, serial: this.serial }), write.action, operation)
       .then(
-        () => this.onAck(write, sequence),
-        (err: ErrorInfo) => this.onNack(write, err),
+        () => this.settle(sent),
+        (err: ErrorInfo) => this.settle(sent, err),
       );
   }
 
-  private onAck(write: Write, sequence: number | undefined): void {
-    this.inflight--;
-    if (this.isStopped()) {
-      return;
+  /**
+   * Records a write's outcome, then processes the outcomes at the head of the queue. Realtime
+   * returns ACKs and NACKs in the order the writes were sent, and a write that fails before it is
+   * sent, such as one whose data can't be encoded, can settle ahead of the writes before it. The
+   * queue holds each outcome until the writes before it have settled.
+   */
+  private settle(sent: Sent, err?: ErrorInfo): void {
+    sent.settled = true;
+    sent.err = err;
+    while (this.queue.length > 0 && this.queue[0].settled) {
+      const head = this.queue.shift()!;
+      if (this.isStopped()) {
+        continue;
+      }
+      if (head.err) {
+        this.onNack(head.write, head.err);
+      } else {
+        this.onAck(head.write, head.sequence);
+      }
     }
+    if (!this.isStopped()) {
+      this.maybeRepair();
+    }
+  }
+
+  private onAck(write: Write, sequence: number | undefined): void {
     if (sequence !== undefined) {
       this.stored = sequence;
+      this.storedUnknown = false;
     }
-    // outcomes arrive in the order the writes were sent, so every earlier write has applied
+    // the queue processes outcomes in the order the writes were sent, so every earlier write has applied
     if (!this.repairNeeded) {
       this.advance(write.index);
     }
-    this.maybeRepair();
   }
 
   private onNack(write: Write, err: ErrorInfo): void {
-    this.inflight--;
-    if (this.isStopped()) {
-      return;
-    }
     if (write.ephemeral) {
-      // the server doesn't store an ephemeral write, so a repair can't restore it
+      // realtime doesn't store an ephemeral write, so a repair can't restore it
       Logger.logAction(
         this.logger,
         Logger.LOG_MINOR,
@@ -275,12 +356,14 @@ export class MessageStream implements API.MessageStream {
       if (!this.repairNeeded) {
         this.advance(write.index);
       }
-      this.maybeRepair();
       return;
     }
     const stored = storedSequence(err);
     if (stored !== undefined) {
       this.stored = stored;
+      this.storedUnknown = false;
+    } else {
+      this.storedUnknown = true;
     }
     Logger.logAction(
       this.logger,
@@ -289,7 +372,6 @@ export class MessageStream implements API.MessageStream {
       'write failed, the stream will repair the message; serial = ' + this.serial + '; err = ' + err,
     );
     this.repairNeeded = true;
-    this.maybeRepair();
   }
 
   /**
@@ -298,7 +380,7 @@ export class MessageStream implements API.MessageStream {
    * ahead of it could overtake it.
    */
   private maybeRepair(): void {
-    if (this.repairNeeded && this.inflight === 0 && !this.repairing) {
+    if (this.repairNeeded && this.queue.length === 0 && !this.repairing) {
       void this.repair();
     }
   }
@@ -307,10 +389,21 @@ export class MessageStream implements API.MessageStream {
     this.repairNeeded = false;
     this.repairing = true;
     for (let attempt = 1; ; attempt++) {
-      // the repair carries every write made so far, so the held writes aren't sent
+      // the repair carries every write made so far, so the held writes aren't sent, and the
+      // ephemeral ones among them are dropped, since realtime doesn't store an ephemeral write
       const covered = this.issued;
+      const content = { ...this.content };
+      const dropped = this.held.filter((write) => write.ephemeral).length;
+      if (dropped > 0) {
+        Logger.logAction(
+          this.logger,
+          Logger.LOG_MINOR,
+          'MessageStream.repair()',
+          'ephemeral writes made during the repair not sent; serial = ' + this.serial + '; count = ' + dropped,
+        );
+      }
       this.held = [];
-      const sequence = this.stored + 1;
+      const sequence = (this.storedUnknown ? this.sent : this.stored) + 1;
       this.sent = sequence;
       Logger.logAction(
         this.logger,
@@ -319,10 +412,14 @@ export class MessageStream implements API.MessageStream {
         'serial = ' + this.serial + '; sequence = ' + sequence + '; attempt = ' + attempt,
       );
       try {
-        await this.channel.sendUpdate(this.repairMessage(), this.deletion ? 'message.delete' : 'message.update', {
-          ...this.lastOperation,
-          sequence,
-        });
+        await this.channel.sendUpdate(
+          this.repairMessage(content),
+          this.deletion ? 'message.delete' : 'message.update',
+          {
+            ...this.lastOperation,
+            sequence,
+          },
+        );
       } catch (err) {
         if (this.isStopped()) {
           return;
@@ -330,6 +427,7 @@ export class MessageStream implements API.MessageStream {
         const stored = storedSequence(err as ErrorInfo);
         if (stored !== undefined && attempt < MAX_REPAIR_ATTEMPTS) {
           this.stored = stored;
+          this.storedUnknown = false;
           continue;
         }
         this.fail(err as ErrorInfo);
@@ -339,6 +437,7 @@ export class MessageStream implements API.MessageStream {
         return;
       }
       this.stored = sequence;
+      this.storedUnknown = false;
       this.repairing = false;
       this.advance(covered);
       const held = this.held;
@@ -350,15 +449,13 @@ export class MessageStream implements API.MessageStream {
     }
   }
 
-  private repairMessage(): Message {
-    if (this.deletion) {
-      return Message.fromValues({ ...this.deletion.message, serial: this.serial });
-    }
+  // a delete repair carries the full content, since delete() applies its own fields to it
+  private repairMessage(content: StreamContent): Message {
     return Message.fromValues({
       serial: this.serial,
-      name: this.content.name,
-      data: this.content.data,
-      extras: this.content.extras,
+      name: content.name,
+      data: content.data,
+      extras: content.extras,
     });
   }
 
@@ -370,6 +467,7 @@ export class MessageStream implements API.MessageStream {
       'unable to repair message; serial = ' + this.serial + '; err = ' + err,
     );
     this.error = err;
+    this.finish();
     this.repairing = false;
     this.held = [];
     this.rejectWaiters(err);
@@ -408,7 +506,7 @@ export class MessageStream implements API.MessageStream {
     return this.aborted || !!this.error;
   }
 
-  /** Server-side, ConcatData joins two strings or two binaries, and refuses anything else. */
+  /** In realtime, ConcatData joins two strings or two binaries, and refuses anything else. */
   private concat(existing: any, appended: any): any {
     if (isNil(appended)) {
       return existing;
@@ -433,7 +531,7 @@ export class MessageStream implements API.MessageStream {
     });
   }
 
-  /** As the server does, a write that sets name or extras replaces them, and one that doesn't keeps them. */
+  /** As realtime does, a write that sets name or extras replaces them, and one that doesn't keeps them. */
   private patch(message: API.Message): void {
     if (!isNil(message.name)) {
       this.content.name = message.name;
@@ -456,7 +554,7 @@ export class MessageStream implements API.MessageStream {
         code: 40000,
         statusCode: 400,
         remediation:
-          'Make every write before calling stream.close(). To write to the message again, call channel.adoptStream() with its serial.',
+          'Make every write before calling stream.close(). To write to the message again, wait for stream.close() to resolve, then call channel.adoptMessageStream(stream.message).',
       });
     }
     if (this.deletion) {
@@ -471,10 +569,12 @@ export class MessageStream implements API.MessageStream {
 
   private abortedError(): ErrorInfo {
     return new ErrorInfo({
-      message: 'Stream aborted; stream.abort() was called before every write applied',
+      message:
+        'Stream aborted; stream.abort() ended the stream, so it refuses writes and does not confirm the ones already sent',
       code: 40000,
       statusCode: 400,
-      remediation: 'Call stream.close() instead of stream.abort() to wait for every write to apply.',
+      remediation:
+        'To write to the message again, read it with channel.getMessage() and pass it to channel.adoptMessageStream(). A write sent before stream.abort() can still apply after you read the message, so read it again if its content is behind. To end a stream you want to carry on from, call stream.close() instead, and adopt from stream.message once close() resolves.',
     });
   }
 }

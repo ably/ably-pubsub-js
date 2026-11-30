@@ -2592,64 +2592,41 @@ export declare interface RealtimeChannel extends EventEmitter<channelEventCallba
   /**
    * Publishes a message and returns a {@link MessageStream} that writes appends, updates and a delete to it, such as a response streamed token by token.
    *
-   * The channel must be configured to allow message updates and appends, enabled by a [rule](https://ably.com/docs/channels#rules).
+   * The channel must be configured to allow message updates and appends, enabled by a [rule](https://ably.com/docs/channels#rules). Message streams don't support encrypted channels, so on a channel whose {@link ChannelOptions} have a `cipher`, the call rejects with code 40000 before it publishes anything. It also rejects with code 40000 if a conflation rule discards the message, since the stream needs its serial.
    *
    * @param message - The {@link Message} to publish. The stream starts from its `name`, `data` and `extras`.
    * @returns A promise which, upon success, will be fulfilled with a {@link MessageStream} once the message is published. Upon failure, the promise will be rejected with an {@link ErrorInfo} object which explains the error.
    * @example
    * ```ts
-   * const stream = await channel.newStream({ name: 'ai', data: 'The' });
+   * const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
    * stream.append({ data: ' cat' });
    * stream.append({ data: ' sat' });
    * await stream.close();
    * ```
    */
-  newStream(message: Message): Promise<MessageStream>;
+  newMessageStream(message: Message): Promise<MessageStream>;
   /**
-   * {@label WITH_MESSAGE}
+   * Returns a {@link MessageStream} that writes to an existing message, such as one a stream on another client started. The stream carries on from the message you pass: its `serial`, its `version.sequence`, and its `name`, `data` and `extras`. A message with no `version.sequence` is at sequence 0. `adoptMessageStream` makes no request, so read the message first, such as with {@link RealtimeChannel.getMessage}, and pass it straight in. You can also pass {@link MessageStream.message} from another stream, or build the message from fields you saved yourself: `{ serial, name, data, extras, version: { sequence } }`.
    *
-   * Returns a {@link MessageStream} that writes to an existing message, such as one a stream on another client started. The stream carries on from the message you pass: its `serial`, its `version.sequence`, and its `name`, `data` and `extras`. A message with no `version.sequence` is at sequence 0. `adoptStream` makes no request, so read the message first, such as with {@link RealtimeChannel.getMessage}, and pass it straight in.
+   * Pass the message's latest version, and adopt it only once the previous writer has stopped and its writes have settled. The stream gives its first write the next sequence number after the message's. Realtime acknowledges a write whose sequence number the message has already reached without applying it. So if the message has moved on since you read it, realtime acknowledges the stream's first writes without applying them, and the stream doesn't report an error. To carry on from another {@link MessageStream}, wait for its {@link MessageStream.flush} or {@link MessageStream.close} to resolve, then pass its {@link MessageStream.message}.
    *
-   * Pass the message's latest version. If the message has changed since you read it, the stream's first write fails and the stream repairs the message from the content you passed, which overwrites the newer changes. Stop the previous writer before you adopt its message.
+   * A change made without a sequence number, such as a call to {@link RealtimeChannel.appendMessage}, keeps the message's sequence number. The stream's writes apply after that change, and the stream's next repair, if one runs, overwrites that change.
    *
    * The channel must be configured to allow message updates and appends, enabled by a [rule](https://ably.com/docs/channels#rules).
    *
-   * Throws an {@link ErrorInfo} with code 40003 if the message has no `serial`, or its `version.sequence` is not a non-negative integer.
+   * Throws an {@link ErrorInfo} with code 40003 if the message has no `serial`, or its `version.sequence` is not a non-negative integer, and with code 40000 on a channel whose {@link ChannelOptions} have a `cipher`.
    *
    * @param message - The latest version of the {@link Message} to write to.
    * @returns A {@link MessageStream} that writes to the message.
    * @example
    * ```ts
    * const message = await channel.getMessage(serial);
-   * const stream = channel.adoptStream(message);
+   * const stream = channel.adoptMessageStream(message);
    * stream.append({ data: ' and carried on' });
    * await stream.close();
    * ```
    */
-  adoptStream(message: Message): MessageStream;
-  /**
-   * {@label WITH_SERIAL}
-   *
-   * Returns a {@link MessageStream} that writes to an existing message, such as one a stream on another client started. The stream carries on from the serial, sequence number and content you pass. Use this form when you hold those parts yourself but not as a {@link Message}, such as in a durable execution framework that keeps them in its own state. `adoptStream` makes no request, so read them first, such as with {@link RealtimeChannel.getMessage}.
-   *
-   * Pass the message's current sequence number and content. The stream numbers its first write as one more than `sequence`. If a write fails, the stream repairs the message from `content` plus what the stream has written, which replaces the message's content.
-   *
-   * The channel must be configured to allow message updates and appends, enabled by a [rule](https://ably.com/docs/channels#rules).
-   *
-   * Throws an {@link ErrorInfo} with code 40003 if `serial` is empty, `sequence` is not a non-negative integer, or `content` is not an object.
-   *
-   * @param serial - The serial of the message to write to.
-   * @param sequence - The message's current sequence number, from its `version.sequence`. A message with no `version.sequence` is at sequence 0.
-   * @param content - The message's current `name`, `data` and `extras`.
-   * @returns A {@link MessageStream} that writes to the message.
-   * @example
-   * ```ts
-   * const stream = channel.adoptStream(serial, sequence, { name: 'ai', data: 'The cat' });
-   * stream.append({ data: ' sat' });
-   * await stream.close();
-   * ```
-   */
-  adoptStream(serial: string, sequence: number, content: MessageStreamContent): MessageStream;
+  adoptMessageStream(message: Message): MessageStream;
   /**
    * Retrieves all historical versions of a specific message, ordered by version. This includes the original message and all subsequent update, delete, or append operations.
    *
@@ -2979,7 +2956,7 @@ export interface MessageVersion {
    */
   metadata?: Record<string, string>;
   /**
-   * The message's sequence number. A message starts at 0 when it is created. An update, delete or append made through a {@link MessageStream} sets it to one more than the previous sequence, and the server applies the change only if it follows on exactly. A change made without a sequence keeps the previous one.
+   * The message's sequence number. A message starts at 0 when it is created, and each update, delete or append made through a {@link MessageStream} that isn't ephemeral carries the next number. Realtime applies a change only when its sequence number is one more than the message's. It treats a change whose number the message has already reached as a write sent again, and acknowledges it without applying it. It refuses a change that skips a number. A change made without a sequence number keeps the message's number.
    */
   sequence?: number;
 }
@@ -3052,16 +3029,13 @@ export interface MessageStreamResult {
 }
 
 /**
- * The content of a message that {@link RealtimeChannel.adoptStream} carries on from. A repair rebuilds the message from it.
- */
-export type MessageStreamContent = Pick<Message, 'name' | 'data' | 'extras'>;
-
-/**
- * Writes a series of appends, updates and a delete to one message, such as a response streamed token by token. Get one from {@link RealtimeChannel.newStream} or {@link RealtimeChannel.adoptStream}.
+ * Writes a series of appends, updates and a delete to one message, such as a response streamed token by token. Get one from {@link RealtimeChannel.newMessageStream} or {@link RealtimeChannel.adoptMessageStream}.
  *
- * Writes are sent as soon as you make them, and the methods that write return without waiting for the server. The stream numbers each write with a sequence number, so the server applies the writes in order and never applies one twice. The stream keeps the content of the message in memory. If a write fails, the stream repairs the message by publishing that content as one update, and then carries on with the writes you made in the meantime.
+ * Writes are sent as soon as you make them, and the methods that write return without waiting for the server. The stream numbers each write that isn't ephemeral with a sequence number, so the server applies the writes in order and never applies one twice. The stream keeps the content of the message in memory. If a write fails, the stream repairs the message by publishing that content as one update, or as one delete once the stream has deleted its message, and then sends the writes you made while the repair was in flight.
  *
- * An error the stream can't repair stops it. The next write throws that error, and {@link MessageStream.flush} and {@link MessageStream.close} reject with it.
+ * An error the stream can't repair stops it. The next write throws that error, and {@link MessageStream.flush} and {@link MessageStream.close} reject with it. A failed ephemeral write is logged, and the stream doesn't report it.
+ *
+ * The stream sends a repair immediately, and sends it again only after a 40901, so an error on the repair itself, such as a rate limit, stops the stream. Data the SDK can't encode, such as a number, fails when the stream sends the write, so it also stops the stream, with code 40013. Message streams don't support encrypted channels. The stream doesn't check the channel's options again after it's created, so adding a `cipher` with `setOptions` while a stream is open makes its appends impossible to decrypt.
  *
  * The stream assumes it is the only writer to its message. A repair replaces the message's content, so it overwrites changes made by anyone else.
  */
@@ -3070,6 +3044,19 @@ export interface MessageStream {
    * The serial of the message the stream writes to.
    */
   readonly serial: string;
+  /**
+   * The message the stream writes to: its `serial`, the `name`, `data` and `extras` that the stream's writes add up to, and `version.sequence`, the sequence number realtime last reported storing. It leaves out ephemeral writes. The content and the sequence number match once {@link MessageStream.flush} or {@link MessageStream.close} resolves, and until the next write.
+   *
+   * Pass it to {@link RealtimeChannel.adoptMessageStream} to carry on writing to the message from another stream, once `flush()` or `close()` has resolved. A checkpoint saved then is safe to adopt from only if the stream didn't write after it. If `flush()` or `close()` rejects, the stream stopped on an error, and writes whose outcome was lost may still have applied. Read the message with {@link RealtimeChannel.getMessage} and adopt from that instead.
+   *
+   * @example
+   * ```ts
+   * await stream.close();
+   * // close() has resolved, so the content and sequence number match the stored message
+   * const next = channel.adoptMessageStream(stream.message);
+   * ```
+   */
+  readonly message: Message;
   /**
    * Appends to the message. The `data` is appended to the message's data, and must be the same type: a string to a string, or binary to binary. A non-null `name` or `extras` replaces the message's. Returns without waiting for the server.
    *
@@ -3099,7 +3086,9 @@ export interface MessageStream {
    */
   update(message: Message, operation?: MessageOperation): void;
   /**
-   * Marks the message as deleted. After this, the stream accepts no more writes. Call {@link MessageStream.close} to wait for the delete to apply. Returns without waiting for the server.
+   * Marks the message as deleted. After this, the stream accepts no more writes. Call {@link MessageStream.close} to wait for the delete to apply. Returns without waiting for the server. A message with `extras.ephemeral` set is sent as any other ephemeral write is, and the stream stays open.
+   *
+   * The delete is soft, so the deleted message keeps its content. Non-null `name`, `data`, and `extras` fields in `message` replace the message's, as they do for {@link MessageStream.update}. If an earlier write failed, the stream repairs the message by sending the delete with the full content.
    *
    * Throws an {@link ErrorInfo} if the stream has stopped, is closed or aborted, or has already deleted its message.
    *
@@ -3108,9 +3097,9 @@ export interface MessageStream {
    */
   delete(message?: Message, operation?: MessageOperation): void;
   /**
-   * Waits until the server has applied every write made before this call, repairing the message first if a write failed. The stream stays open.
+   * Waits until the server has applied every write made before this call, repairing the message first if a write failed. The stream stays open. It also waits for the outcome of an ephemeral write. Realtime doesn't store ephemeral writes, and the stream only logs a failed one, so `flush` doesn't guarantee they were delivered.
    *
-   * @returns A promise which resolves with a {@link MessageStreamResult} once every write made before the call has applied. Upon failure, the promise is rejected with the {@link ErrorInfo} the stream could not repair.
+   * @returns A promise which resolves with a {@link MessageStreamResult} once every write made before the call has applied. Upon failure, the promise is rejected with the {@link ErrorInfo} the stream could not repair, or with code 40000 once {@link MessageStream.abort} is called.
    * @example
    * ```ts
    * stream.append({ data: 'Calling the weather tool…' });
@@ -3123,9 +3112,11 @@ export interface MessageStream {
   /**
    * Ends the stream. If you pass a message, the stream appends it first. Then it waits until the server has applied every write, as {@link MessageStream.flush} does. After this, the stream accepts no more writes. Calling `close` again returns the same promise as the first call, and ignores its arguments.
    *
+   * If the stream refuses the message you pass, such as one whose data is a different type from the message's, the stream still ends. `close` then rejects with that error once the writes before it have settled.
+   *
    * @param message - An optional {@link Message} to append as the last write, such as one that sets `extras.headers` to mark the end.
    * @param operation - An optional {@link MessageOperation} object containing metadata about that append.
-   * @returns A promise which resolves with a {@link MessageStreamResult} once every write has applied. Upon failure, the promise is rejected with the {@link ErrorInfo} the stream could not repair.
+   * @returns A promise which resolves with a {@link MessageStreamResult} once every write has applied. Upon failure, the promise is rejected with the {@link ErrorInfo} the stream could not repair, or with code 40000 once {@link MessageStream.abort} is called.
    * @example
    * ```ts
    * const { serial } = await stream.close({ extras: { headers: { status: 'done' } } });

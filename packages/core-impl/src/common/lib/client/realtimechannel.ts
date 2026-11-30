@@ -16,7 +16,8 @@ import BaseRealtime from './baserealtime';
 import { ChannelOptions } from '../../types/channel';
 import { normaliseChannelOptions } from '../util/defaults';
 import { PaginatedResult } from './paginatedresource';
-import MessageStream, { type SequencedOperation } from './messagestream';
+import type MessageStream from './messagestream';
+import type { SequencedOperation } from './messagestream';
 import type { PushChannel } from 'plugins/push';
 import type { WirePresenceMessage } from '../types/presencemessage';
 import type { RealtimeObject, WireObjectMessage } from 'plugins/liveobjects';
@@ -1195,8 +1196,12 @@ class RealtimeChannel extends EventEmitter {
     return this.sendUpdate(message, 'message.append', operation, params);
   }
 
-  async newStream(message: API.Message): Promise<MessageStream> {
-    Logger.logAction(this.logger, Logger.LOG_MICRO, 'RealtimeChannel.newStream()', 'channel = ' + this.name);
+  async newMessageStream(message: API.Message): Promise<MessageStream> {
+    Logger.logAction(this.logger, Logger.LOG_MICRO, 'RealtimeChannel.newMessageStream()', 'channel = ' + this.name);
+    // checked before the publish, so a stream that can't open leaves no message behind
+    const Stream = this.messageStreamClass();
+    // read before the publish, as the publish copies its fields when it's called
+    const content = { name: message.name, data: message.data, extras: message.extras };
     const { serials } = await this.publish(message);
     const serial = serials[0];
     if (!serial) {
@@ -1209,59 +1214,51 @@ class RealtimeChannel extends EventEmitter {
       });
     }
     // a message starts at sequence 0 when it's created
-    return new MessageStream(this, serial, { name: message.name, data: message.data, extras: message.extras }, 0);
+    return new Stream(this, serial, content, 0);
   }
 
-  adoptStream(message: API.Message): MessageStream;
-  adoptStream(serial: string, sequence: number, content: API.MessageStreamContent): MessageStream;
-  adoptStream(
-    messageOrSerial: API.Message | string,
-    sequence?: number,
-    content?: API.MessageStreamContent,
-  ): MessageStream {
-    Logger.logAction(this.logger, Logger.LOG_MICRO, 'RealtimeChannel.adoptStream()', 'channel = ' + this.name);
-    let serial: string | undefined;
-    if (typeof messageOrSerial === 'string') {
-      serial = messageOrSerial;
-      if (!Utils.isObject(content)) {
-        throw new ErrorInfo({
-          message: 'Unable to adopt stream; content must be an object with the name, data and extras of the message',
-          code: 40003,
-          statusCode: 400,
-          remediation:
-            "Pass the message's current name, data and extras, so that a repair can rebuild the whole message. Or pass the Message itself: channel.adoptStream(message).",
-        });
-      }
-    } else {
-      serial = messageOrSerial?.serial;
-      // the server leaves version.sequence out while the stored sequence is 0
-      sequence = messageOrSerial?.version?.sequence ?? 0;
-      content = messageOrSerial ?? {};
-    }
+  adoptMessageStream(message: API.Message): MessageStream {
+    Logger.logAction(this.logger, Logger.LOG_MICRO, 'RealtimeChannel.adoptMessageStream()', 'channel = ' + this.name);
+    const Stream = this.messageStreamClass();
+    const serial = message?.serial;
+    // the server leaves version.sequence out while the stored sequence is 0
+    const sequence = message?.version?.sequence ?? 0;
     if (!serial || typeof serial !== 'string') {
       throw new ErrorInfo({
         message: 'Unable to adopt stream; the message lacks a serial',
         code: 40003,
         statusCode: 400,
         remediation:
-          'Pass a Message read from channel.getMessage(), history or a subscribe callback, which carries .serial. Or call channel.adoptStream(serial, sequence, content).',
+          "Pass a Message read from channel.getMessage() or history, or a MessageStream's stream.message, which carries .serial.",
       });
     }
-    if (!Number.isSafeInteger(sequence) || sequence! < 0) {
+    if (!Number.isSafeInteger(sequence) || sequence < 0) {
       throw new ErrorInfo({
-        message: 'Unable to adopt stream; sequence must be a non-negative integer, was: ' + sequence,
+        message: 'Unable to adopt stream; version.sequence must be a non-negative integer, was: ' + sequence,
         code: 40003,
         statusCode: 400,
         remediation:
-          "Pass the message's version.sequence, read from channel.getMessage(), history or a subscribe callback. A message with no version.sequence is at sequence 0.",
+          "Pass the message's version.sequence as read from channel.getMessage(), history or stream.message. A message with no version.sequence is at sequence 0.",
       });
     }
-    return new MessageStream(
-      this,
-      serial,
-      { name: content.name, data: content.data, extras: content.extras },
-      sequence!,
-    );
+    return new Stream(this, serial, { name: message.name, data: message.data, extras: message.extras }, sequence);
+  }
+
+  /**
+   * The MessageStream class from the client's plugins. A stream on an encrypted channel is refused:
+   * each append is encrypted on its own, so the message realtime joins them into can't be decrypted,
+   * and encryption can send a write with data after a later write without data.
+   */
+  private messageStreamClass(): typeof MessageStream {
+    if (this.channelOptions.cipher) {
+      throw new ErrorInfo({
+        message: 'Unable to open a message stream on an encrypted channel',
+        code: 40000,
+        statusCode: 400,
+        remediation: 'Open the stream on a channel whose ChannelOptions have no cipher.',
+      });
+    }
+    return this.client._MessageStream;
   }
 
   /* Used by MessageStream, which numbers each write with operation.sequence */

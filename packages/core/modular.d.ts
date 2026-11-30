@@ -209,6 +209,20 @@ export declare const FetchRequest: unknown;
 export declare const MessageInteractions: unknown;
 
 /**
+ * Provides a modular client with the ability to write to one message as a stream, using {@link ably!RealtimeChannel.newMessageStream} and {@link ably!RealtimeChannel.adoptMessageStream}.
+ *
+ * To create a client that includes this plugin, include it in the `plugins` of the client options that you pass to `createClient()` from `@ably/pubsub-device/modular`:
+ *
+ * ```javascript
+ * import { createClient, WebSocketTransport, FetchRequest, MessageStream } from '@ably/pubsub-device/modular';
+ * const realtime = createClient({ ...options, plugins: { WebSocketTransport, FetchRequest, MessageStream } });
+ * ```
+ *
+ * If you do not provide this plugin, then calling `newMessageStream()` or `adoptMessageStream()` will cause a runtime error.
+ */
+export declare const MessageStream: unknown;
+
+/**
  * Pass a `ModularPlugins` in the {@link ClientOptions.plugins} property of the options that you pass to `createClient()` from `@ably/pubsub-device/modular` to specify which functionality should be made available to that client.
  */
 export interface ModularPlugins {
@@ -261,6 +275,11 @@ export interface ModularPlugins {
    * See {@link MessageInteractions | documentation for the `MessageInteractions` plugin}.
    */
   MessageInteractions?: typeof MessageInteractions;
+
+  /**
+   * See {@link MessageStream | documentation for the `MessageStream` plugin}.
+   */
+  MessageStream?: typeof MessageStream;
 }
 
 export { ErrorInfo };

@@ -39,6 +39,7 @@ export {
   XHRRequest,
   FetchRequest,
   MessageInteractions,
+  MessageStream,
   ErrorInfo,
 } from '@ably/pubsub-core-impl/modular';
 

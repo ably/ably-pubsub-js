@@ -2,6 +2,7 @@ import type {
   ClientOptions,
   Message,
   MessageOperation,
+  MessageStream,
   OutboundAnnotation,
   PublishOptions,
   PublishResult,
@@ -207,6 +208,35 @@ export interface RealtimePublisherChannel {
    * It makes a REST request, so it neither attaches to the channel nor depends on the connection.
    */
   getMessage(serialOrMessage: string | Message): Promise<Message>;
+  /**
+   * Publishes a message and returns a {@link MessageStream} that writes appends, updates and a
+   * delete to it, as `RealtimeChannel.newMessageStream` does.
+   *
+   * The call picks its client as any other call on the handle does, and the stream writes through
+   * that client for its whole life. Another call on the channel can still move the channel to
+   * another client when the stream's client is not connected, and the stream keeps writing through
+   * its own client. If the stream's connection fails, the stream stops when a write fails. Its writes
+   * in flight may or may not have applied, so `stream.message` may not match the message. To carry
+   * on writing to the message, read it with `getMessage` and pass it to `adoptMessageStream`.
+   *
+   * An open stream counts as in flight on its channel, as a publish does, until `close()` settles,
+   * `abort()` is called, or the stream stops on an error it cannot repair. So the stream keeps
+   * working after you release the handle. {@link RealtimeChannelPool.close} does not wait for open
+   * streams. It closes the clients, so every write in flight, and every write made after that, fails
+   * with error 80017, and the stream stops at the first one that isn't ephemeral.
+   *
+   * @param message - The message to publish. The stream starts from its `name`, `data` and `extras`.
+   */
+  newMessageStream(message: Message): Promise<MessageStream>;
+  /**
+   * Returns a {@link MessageStream} that writes to an existing message, as
+   * `RealtimeChannel.adoptMessageStream` does. It returns a promise, as the handle's other methods
+   * do. It picks its client and holds the channel as `newMessageStream` does.
+   *
+   * @param message - The latest version of the message to write to, such as one read with
+   * `getMessage`, or `stream.message` from a stream whose `flush()` or `close()` has resolved.
+   */
+  adoptMessageStream(message: Message): Promise<MessageStream>;
 
   /** Publishes and deletes annotations on the channel's messages. */
   readonly annotations: RealtimePublisherAnnotations;

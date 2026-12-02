@@ -694,7 +694,7 @@ The plugin borrows the pool: open it before the worker runs, and close it once t
 
 ### Starting the relay
 
-In the workflow that owns the stream, call `startAblyRelay` with the stream and the routes. Call `relay.complete()` once the workflow has published its last event, before it returns:
+In the workflow that owns the stream, call `startAblyRelay` with the stream and the routes. Call `relay.complete()` in a `finally` block, so that the workflow waits for the relay before it returns or fails:
 
 ```typescript
 // workflows.ts
@@ -715,13 +715,15 @@ export async function agentWorkflow(input: AgentInput): Promise<void> {
     routes: [{ topics: ['agent'], adapter: 'events', channel: `chat:${input.chatId}` }],
   });
 
-  stream.topic('agent').publish({ type: 'text', text: 'Hello' });
-  // ... publish the rest of the response. To continue as new, pass the stream's state on:
-  // await stream.continueAsNew<typeof agentWorkflow>((streamState) => [{ ...input, streamState }]);
-
-  const { status } = await relay.complete();
-  if (status !== 'succeeded') {
-    // For example, tell the user that part of the response may be missing.
+  try {
+    stream.topic('agent').publish({ type: 'text', text: 'Hello' });
+    // ... publish the rest of the response. To continue as new, pass the stream's state on:
+    // await stream.continueAsNew<typeof agentWorkflow>((streamState) => [{ ...input, streamState }]);
+  } finally {
+    const { status } = await relay.complete();
+    if (status !== 'succeeded') {
+      // For example, tell the user that part of the response may be missing.
+    }
   }
 }
 ```
@@ -754,7 +756,18 @@ Each checkpoint is an activity result, so it is recorded in the relay workflow's
 
 ### Completion
 
-`relay.complete()` publishes an end-of-stream event to the stream, then waits until the relay reports how each route ended. It never throws. It resolves with an `AblyRelayCompletion`, whose `status` is one of:
+`relay.complete()` waits until the relay has relayed every event that the workflow has published so far. It publishes an event to the stream's `__ably` topic, then waits until every route has either relayed that event or failed. Each route closes its adapter when it reaches the event, which ends whatever the route was streaming.
+
+`complete()` does not end the relay. The relay follows the workflow until it closes, so:
+
+- Call it in a `finally` block. A run's stream can't be read once the run has closed, so a workflow that fails without calling `complete()` can lose the events that the relay had not read yet.
+- It is safe in a run that fails and is retried. The relay goes on to relay the retry.
+- Call it once in each run of the workflow, after the last event the run publishes. A second call in the same run fails the workflow with an `AblyError`. Nothing waits for an event published after `complete()`, so the relay may not have read that event when the run closes.
+- A Continue-As-New also leaves through a `finally` block. Calling `complete()` then is safe, but it waits for the relay and closes each route's adapter before the workflow continues. To carry a route's adapter across the Continue-As-New instead, skip the call when the error is a `ContinueAsNew` from `@temporalio/workflow`.
+
+If the workflow is cancelled, a wait in a `finally` block throws at once, as any wait in a cancelled workflow does. To wait for the relay then too, call it as `CancellationScope.nonCancellable(() => relay.complete())`.
+
+Apart from a second call and a cancellation, `complete()` does not throw. It resolves with an `AblyRelayCompletion`, whose `status` is one of:
 
 | `status`    | Meaning                                                                                                                                                                                 |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -764,13 +777,13 @@ Each checkpoint is an activity result, so it is recorded in the relay workflow's
 
 `routes` lists each route's `channel`, `topics`, `status` (`completed` or `failed`), `skipped`, and `error` when it failed.
 
-If the workflow fails, is terminated or returns without calling `complete()`, the relay relays what it can still read, then finishes.
+The relay finishes once the workflow has closed and no run follows it. If the workflow fails or returns without calling `complete()`, or is terminated or times out, the relay relays only what it had read before the run closed. Any later events of that run are lost.
 
 The relay addresses the source workflow by its run IDs, never as the latest run with its workflow ID. It reads one run at a time, and when that run continues as new, it carries on in the run that the closed run's history names. So another workflow can reuse the workflow ID as soon as the source has closed: it starts a relay of its own, under its own first run ID, and neither relay reads the other's stream. If the relay is stopped for longer than the namespace's retention period, the history of a run it has not finished reading may be gone, and the relay then ends as if the source had closed.
 
-If the workflow has a retry policy and fails, the relay follows the retry too. A retry starts the workflow again with an empty stream, so the relay closes its adapters, which ends whatever the failed attempt left open, and relays the retry's stream from its start. Subscribers see the failed attempt's output, then the retry's. Events that the failed attempt published after the relay last read it may be lost, because a run's stream can't be read once it has closed.
+If the workflow has a retry policy and fails, the relay follows the retry too. A retry starts the workflow again with an empty stream, so the relay closes its adapters, which ends whatever the failed attempt left open, and relays the retry's stream from its start. Subscribers see the failed attempt's output, then the retry's. If the failed attempt did not call `complete()`, the events it published after the relay last read it may be lost, because a run's stream can't be read once it has closed.
 
-A workflow with a cron schedule can't use the relay, because each of its runs would end the relay with `relay.complete()`. `startAblyRelay` fails such a workflow with an `AblyError` (40003). Start the workflow from a [Temporal Schedule](https://docs.temporal.io/schedule) instead: a Schedule starts each run as a workflow of its own, with a relay of its own.
+A workflow with a cron schedule can't use the relay, because the relay does not follow a cron schedule's runs. `startAblyRelay` fails such a workflow with an `AblyError` (40003). Start the workflow from a [Temporal Schedule](https://docs.temporal.io/schedule) instead: a Schedule starts each run as a workflow of its own, with a relay of its own.
 
 ### Delivery
 
@@ -794,8 +807,9 @@ A route fails when its activity fails and Temporal doesn't retry it: the error i
 
 - That route stops relaying. Events after the failure are not published to its channel, and a response that its adapter was streaming is left open.
 - The other routes carry on as usual.
-- Once no route is still relaying, the relay reports each route's outcome to the workflow, and `relay.complete()` resolves with `status: 'failed'`, without waiting for `completeTimeoutMs`. If every route has failed, that happens straight away, and `complete()` resolves as soon as the workflow calls it.
-- The relay workflow then ends as failed, with an error of type `AblyRelayRouteFailed` that names the failed routes, so it shows in the Temporal UI.
+- Once every other route has relayed the event of a `relay.complete()` call, the relay reports each route's outcome to the workflow, and that call resolves with `status: 'failed'`, without waiting for `completeTimeoutMs`.
+- If every route has failed, the relay reports and ends straight away, and `complete()` resolves as soon as the workflow calls it. If the workflow is then retried, no relay is left to answer the retry, so the retry's `complete()` resolves as `timed-out` after `completeTimeoutMs`.
+- Once the workflow has closed, or every route has failed, the relay workflow ends as failed, with an error of type `AblyRelayRouteFailed` that names the failed routes, so it shows in the Temporal UI.
 
 The default suits a relay that carries live output, such as a model's response while it is generated, which is of little use once it is minutes late. To keep a route retrying through a longer outage, set `activityOptions.retry.maximumAttempts` higher, or to `0` for no limit. With no limit, a route that never recovers keeps its activity running, which holds up the relay workflow's own Continue-As-New while its other routes add to its history.
 

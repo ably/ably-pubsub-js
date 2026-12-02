@@ -6,7 +6,7 @@ import type { MockActivityEnvironment } from '@temporalio/testing';
 import type { WorkflowStreamItem } from '@temporalio/workflow-streams/client';
 import { ABLY_ERROR_TYPE } from '../../../src/platform/temporal/src/common/errors';
 import {
-  END_OF_STREAM,
+  COMPLETION,
   RELAY_ACTIVITY_NAME,
   RELAY_TOPIC,
   RELAY_UNSUPPORTED_EVENT_TYPE,
@@ -78,8 +78,9 @@ class FakeStream {
     this.notify();
   }
 
-  endOfStream(): void {
-    this.publish(RELAY_TOPIC, { type: END_OF_STREAM });
+  /** Publishes the event of a `relay.complete()` call in the current run. */
+  complete(): void {
+    this.publish(RELAY_TOPIC, { type: COMPLETION, runId: this.currentRun });
   }
 
   /** Closes the current run as Continue-As-New, and starts the next, which carries the stream on. */
@@ -323,15 +324,22 @@ function tick(ms = 0): Promise<void> {
 }
 
 describe('temporal/worker/relay/activity', function () {
-  it('relays route events until the end-of-stream event, then closes the adapter and completes', async function () {
+  it('relays route events until the completion event, then closes the adapter and completes', async function () {
     const { stream, adapters, pool, relay } = harness();
     stream.publish('agent', 'a');
     stream.publish('agent', 'b');
-    stream.endOfStream();
+    stream.complete();
 
     const result = await relay();
 
-    expect(result).to.deep.equal({ status: 'completed', runId: 'run-1', offset: 3, handoff: { count: 2 }, skipped: 0 });
+    expect(result).to.deep.equal({
+      status: 'completed',
+      runId: 'run-1',
+      offset: 3,
+      handoff: { count: 2 },
+      skipped: 0,
+      completedRunId: 'run-1',
+    });
     expect(adapters.written).to.deep.equal([
       { topic: 'agent', offset: 0, data: 'a' },
       { topic: 'agent', offset: 1, data: 'b' },
@@ -348,7 +356,7 @@ describe('temporal/worker/relay/activity', function () {
     stream.publish('agent', 'a');
     stream.publish(RELAY_TOPIC, { type: WAKE });
     stream.publish('agent', 'b');
-    stream.endOfStream();
+    stream.complete();
 
     const result = await relay();
 
@@ -357,7 +365,7 @@ describe('temporal/worker/relay/activity', function () {
     expect(result.offset).to.equal(5);
   });
 
-  it('closes the adapter and reports source-closed when the source closes without the end-of-stream event', async function () {
+  it('closes the adapter and reports source-closed when the source closes without the completion event', async function () {
     const { stream, adapters, pool, relay } = harness();
     stream.publish('agent', 'a');
     stream.close();
@@ -461,7 +469,7 @@ describe('temporal/worker/relay/activity', function () {
     const env = activityEnvironment({ ...relayInfo, startToCloseTimeoutMs: 30 * 24 * 60 * 60 * 1000 });
     const relayed = relay(undefined, undefined, undefined, env);
     await tick(20);
-    stream.endOfStream();
+    stream.complete();
 
     expect((await relayed).status).to.equal('completed');
   });
@@ -471,16 +479,52 @@ describe('temporal/worker/relay/activity', function () {
     for (const data of ['a', 'b', 'c']) {
       stream.publish('agent', data);
     }
-    stream.endOfStream();
+    stream.complete();
 
     const first = await relay(undefined, { checkpointBudget: 2 });
     const second = await relay(first, { checkpointBudget: 2 });
 
     expect(first).to.deep.equal({ status: 'checkpoint', runId: 'run-1', offset: 2, handoff: { count: 2 }, skipped: 0 });
-    expect(second).to.deep.equal({ status: 'completed', runId: 'run-1', offset: 4, handoff: { count: 3 }, skipped: 0 });
+    expect(second).to.deep.equal({
+      status: 'completed',
+      runId: 'run-1',
+      offset: 4,
+      handoff: { count: 3 },
+      skipped: 0,
+      completedRunId: 'run-1',
+    });
     expect(adapters.handoffs).to.deep.equal([null, { count: 2 }]);
     expect(stream.subscriptions.map((subscription) => subscription.fromOffset)).to.deep.equal([0, 2]);
     expect(adapters.written.map((event) => event.data)).to.deep.equal(['a', 'b', 'c']);
+  });
+
+  it('carries on after a completion event with a new adapter, until the source closes', async function () {
+    const { stream, adapters, relay } = harness();
+    stream.publish('agent', 'a');
+    stream.complete();
+    stream.close();
+
+    const first = await relay();
+    const second = await relay(first);
+
+    expect(first).to.deep.include({ status: 'completed', offset: 2, completedRunId: 'run-1' });
+    // The second activity finds the source closed, and closes an adapter it wrote nothing to.
+    expect(second.status).to.equal('source-closed');
+    expect(second.completedRunId).to.equal(undefined);
+    expect(adapters.written.map((event) => event.data)).to.deep.equal(['a']);
+    expect(adapters.calls).to.deep.equal(['close', 'close']);
+  });
+
+  it('ignores an event on the relay topic that is not a well-formed completion event', async function () {
+    const { stream, adapters, relay } = harness();
+    stream.publish(RELAY_TOPIC, { type: COMPLETION });
+    stream.publish('agent', 'a');
+    stream.complete();
+
+    const result = await relay();
+
+    expect(result).to.deep.include({ status: 'completed', offset: 3 });
+    expect(adapters.written.map((event) => event.data)).to.deep.equal(['a']);
   });
 
   it('fails retryably with the Ably error when the adapter reports a transient channel error', async function () {
@@ -558,7 +602,7 @@ describe('temporal/worker/relay/activity', function () {
     adapters.rejects.add('b');
     stream.publish('agent', 'a');
     stream.publish('agent', 'b');
-    stream.endOfStream();
+    stream.complete();
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
@@ -624,7 +668,7 @@ describe('temporal/worker/relay/activity', function () {
       adapters.hold = new Promise((resolve) => (release = resolve));
       stream.publish('agent', 'a');
       if (call === 'close') {
-        stream.endOfStream();
+        stream.complete();
       }
       const env = activityEnvironment(relayInfo);
       const relayed = relay(undefined, { checkpointBudget: call === 'flush' ? 1 : 100 }, undefined, env);
@@ -667,12 +711,19 @@ describe('temporal/worker/relay/activity', function () {
     stream.publish('agent', 'b');
     stream.continueAsNew();
     stream.publish('agent', 'c');
-    stream.endOfStream();
+    stream.complete();
 
     const result = await relay();
 
     expect(adapters.written.map((event) => event.data)).to.deep.equal(['a', 'b', 'c']);
-    expect(result).to.deep.equal({ status: 'completed', runId: 'run-3', offset: 4, handoff: { count: 3 }, skipped: 0 });
+    expect(result).to.deep.equal({
+      status: 'completed',
+      runId: 'run-3',
+      offset: 4,
+      handoff: { count: 3 },
+      skipped: 0,
+      completedRunId: 'run-3',
+    });
     expect(stream.subscriptions.map(({ runId, fromOffset }) => ({ runId, fromOffset }))).to.deep.equal([
       { runId: 'run-1', fromOffset: 0 },
       { runId: 'run-2', fromOffset: 1 },
@@ -706,7 +757,7 @@ describe('temporal/worker/relay/activity', function () {
     stream.continueAsNew();
     stream.publish('agent', 'b');
     stream.publish('agent', 'c');
-    stream.endOfStream();
+    stream.complete();
 
     const first = await relay(undefined, { checkpointBudget: 2 });
     const second = await relay(first);
@@ -721,13 +772,20 @@ describe('temporal/worker/relay/activity', function () {
     stream.publish('agent', 'The cat sa');
     stream.retry();
     stream.publish('agent', 'The cat sat on the mat.');
-    stream.endOfStream();
+    stream.complete();
 
     const first = await relay();
     const second = await relay(first);
 
     expect(first).to.deep.equal({ status: 'checkpoint', runId: 'run-2', offset: 0, handoff: null, skipped: 0 });
-    expect(second).to.deep.equal({ status: 'completed', runId: 'run-2', offset: 2, handoff: { count: 1 }, skipped: 0 });
+    expect(second).to.deep.equal({
+      status: 'completed',
+      runId: 'run-2',
+      offset: 2,
+      handoff: { count: 1 },
+      skipped: 0,
+      completedRunId: 'run-2',
+    });
     // The failed attempt's adapter was closed, ending what it left open, and the retry got a new one.
     expect(adapters.calls).to.deep.equal(['close', 'close']);
     expect(adapters.handoffs).to.deep.equal([null, null]);
@@ -740,13 +798,20 @@ describe('temporal/worker/relay/activity', function () {
     stream.publish('agent', 'a');
     stream.publish('agent', 'newer-chunk');
     stream.publish('agent', 'b');
-    stream.endOfStream();
+    stream.complete();
     const { env, logger } = capturingActivityEnvironment(relayInfo);
 
     const result = await relay(undefined, undefined, undefined, env);
 
     expect(adapters.written.map((event) => event.data)).to.deep.equal(['a', 'b']);
-    expect(result).to.deep.equal({ status: 'completed', runId: 'run-1', offset: 4, handoff: { count: 2 }, skipped: 1 });
+    expect(result).to.deep.equal({
+      status: 'completed',
+      runId: 'run-1',
+      offset: 4,
+      handoff: { count: 2 },
+      skipped: 1,
+      completedRunId: 'run-1',
+    });
     const warning = logger.ablyEntries.find((entry) => entry.message.includes('skipped an event'));
     expect(warning?.level).to.equal('WARN');
     expect(warning?.meta).to.include({ route: 0, adapter: 'recording', topic: 'agent', offset: 1 });
@@ -764,7 +829,7 @@ describe('temporal/worker/relay/activity', function () {
     stream.publish('agent', 'a');
     stream.publish('agent', 'newer-chunk');
     stream.publish('agent', 'b');
-    stream.endOfStream();
+    stream.complete();
     const { env, logger } = capturingActivityEnvironment(relayInfo);
 
     const result = await relay(undefined, undefined, undefined, env);
@@ -804,7 +869,7 @@ describe('temporal/worker/relay/activity', function () {
     ]) {
       stream.publish(topic, data);
     }
-    stream.endOfStream();
+    stream.complete();
 
     const options = { checkpointBudget: 2 };
     const a1 = await relay(undefined, options, routeA);

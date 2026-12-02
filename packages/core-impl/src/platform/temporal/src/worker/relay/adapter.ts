@@ -31,7 +31,9 @@ export interface RelayAdapterResult {
 /**
  * Turns the events of one route into Ably messages on one channel. The relay creates an adapter for each activity
  * attempt, writes the route's events to it in stream order, and then either flushes it to record a checkpoint, or
- * closes it once the route has finished.
+ * closes it: when the source workflow calls `relay.complete()`, when it fails and is retried, or when it has closed.
+ * After a close, the route carries on with a new adapter, created with the handoff that `close()` resolved with. The
+ * relay may close an adapter that it has written nothing to.
  *
  * `write()` returns at once. The adapter publishes in the background, in the order of its writes. If the channel
  * refuses a publish, the adapter stops: its next call, whether `write()`, `flush()` or `close()`, throws or rejects
@@ -62,8 +64,9 @@ export interface RelayAdapter<T = unknown> {
   /** Resolves once every event written so far is on the channel, with the handoff for this point. */
   flush(): Promise<RelayAdapterResult>;
   /**
-   * Resolves once every event written is on the channel, with the handoff for this point, and stops the adapter. The
-   * relay calls it once the route has finished.
+   * Resolves once every event written is on the channel, with the handoff for this point, and stops the adapter. End
+   * whatever the adapter was streaming, since nothing carries it on. The relay calls it when the source workflow calls
+   * `relay.complete()`, when it fails and is retried, and when it has closed.
    */
   close(): Promise<RelayAdapterResult>;
   /**

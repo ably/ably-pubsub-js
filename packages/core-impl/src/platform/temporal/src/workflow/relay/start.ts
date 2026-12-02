@@ -12,7 +12,7 @@ import {
   workflowInfo,
   type ActivityOptions,
 } from '@temporalio/workflow';
-import { END_OF_STREAM, RELAY_TOPIC } from '../../common/relay.js';
+import { COMPLETION, RELAY_TOPIC } from '../../common/relay.js';
 import type {
   AblyRelayCompletion,
   RelayCheckpointOptions,
@@ -38,8 +38,8 @@ export interface AblyRelayOptions extends RelayCheckpointOptions {
   /** The routes to relay: which Workflow Stream topics go to which Ably channel, through which adapter. */
   routes: RelayRoute[];
   /**
-   * How long, in milliseconds, {@link AblyRelay.complete} waits for the relay to confirm that it has relayed every
-   * event before it gives up. Defaults to 60000.
+   * How long, in milliseconds, {@link AblyRelay.complete} waits for the relay to confirm that it has
+   * relayed every event before it gives up. Defaults to 60000.
    */
   completeTimeoutMs?: number;
   /**
@@ -56,19 +56,39 @@ export interface AblyRelayOptions extends RelayCheckpointOptions {
 /** A relay started by {@link startAblyRelay}. */
 export interface AblyRelay {
   /**
-   * Marks the end of the source workflow's stream, and waits until the relay reports how each route ended. Call it
-   * once the workflow has published its last event, and before it returns, so that the relay is not cut off by the
-   * workflow closing.
+   * Waits until the relay has relayed every event that the workflow has published so far, and closed each route's
+   * adapter, which ends whatever the route was streaming. A run's stream can't be read once the run has closed, so
+   * call it before the workflow returns or fails, in a `finally` block, so that the relay is not cut off:
    *
-   * It never throws. It resolves with the relay's outcome, which the workflow can act on, for example by telling its
-   * clients that part of a response was lost:
+   * ```ts
+   * const relay = await startAblyRelay(stream, { routes });
+   * try {
+   *   // ... publish events
+   * } finally {
+   *   await relay.complete();
+   * }
+   * ```
+   *
+   * It does not end the relay, which follows the workflow until it closes. So it is safe in a run that fails and is
+   * retried, whose retry the relay then relays. A Continue-As-New also leaves through `finally`, so the call then
+   * closes each route's adapter before the workflow continues. Skip it for a `ContinueAsNew` error to carry the
+   * adapters across.
+   *
+   * Call it once in each run of the workflow, after the last event the run publishes. Nothing waits for an event
+   * published after it, so the relay may not have read that event when the run closes.
+   *
+   * It throws if the workflow is cancelled while it waits. Otherwise it resolves with the relay's outcome, which the
+   * workflow can act on, for example by telling its clients that part of a response was lost:
    *
    * - `succeeded`: every route relayed every event published before `complete()`, apart from any its adapter skipped as
    *   unsupported, which each route's `skipped` counts.
    * - `failed`: at least one route failed and stopped relaying. Each failed route has an `error`. The relay workflow
-   *   ends as failed, and can be reset once the cause is fixed, while this workflow is still running.
+   *   ends as failed once this workflow has closed, and can be reset once the cause is fixed, while this workflow is
+   *   still running.
    * - `timed-out`: the relay did not report within `completeTimeoutMs`, which also logs a warning. The relay carries
    *   on, but any events it hasn't relayed when this workflow closes are lost.
+   *
+   * @throws An `ApplicationFailure` of type `AblyError`, which fails the workflow, if the run has already called it.
    */
   complete(): Promise<AblyRelayCompletion>;
 }
@@ -87,8 +107,8 @@ const DEFAULT_COMPLETE_TIMEOUT_MS = 60_000;
  * After a retry, the relay closes its adapters, which ends whatever the failed attempt left open, and relays the retry's
  * stream from its start. Subscribers see the failed attempt's output, then the retry's.
  *
- * A workflow with a cron schedule cannot relay: each of its runs would end the relay with `complete()`. Use a Temporal
- * Schedule instead, which starts each run as a workflow of its own, with a relay of its own.
+ * A workflow with a cron schedule cannot relay, because the relay does not follow a cron schedule's runs. Use a
+ * Temporal Schedule instead, which starts each run as a workflow of its own, with a relay of its own.
  *
  * The relay addresses this workflow by its run IDs, following each Continue-As-New, and never as the latest run with
  * its workflow ID. So another workflow can reuse the workflow ID as soon as this one has closed: it starts a relay of
@@ -106,8 +126,11 @@ const DEFAULT_COMPLETE_TIMEOUT_MS = 60_000;
  *   const relay = await startAblyRelay(stream, {
  *     routes: [{ topics: ['agent'], adapter: 'events', channel: `chat:${input.chatId}` }],
  *   });
- *   // ... publish events to stream.topic('agent')
- *   await relay.complete();
+ *   try {
+ *     // ... publish events to stream.topic('agent')
+ *   } finally {
+ *     await relay.complete();
+ *   }
  * }
  * ```
  *
@@ -126,12 +149,17 @@ export async function startAblyRelay(stream: AblyRelayStream, options: AblyRelay
   }
   const { routes, completeTimeoutMs = DEFAULT_COMPLETE_TIMEOUT_MS, activityOptions, ...checkpoints } = options;
 
-  let outcomes: RelayRouteOutcome[] | undefined;
+  // The relay's answer to this run's complete() call. An answer that names no run says that every route has failed.
+  let answer: RelayRouteOutcome[] | undefined;
+  let called = false;
   const info = workflowInfo();
   setHandler(relayCompletedSignal, (signal) => {
     // A relay started for an earlier workflow with the same ID would name that workflow's first run.
-    if (signal.sourceRunId === info.firstExecutionRunId) {
-      outcomes = signal.routes;
+    if (signal.sourceRunId !== info.firstExecutionRunId) {
+      return;
+    }
+    if (signal.completedRunId === undefined || signal.completedRunId === info.runId) {
+      answer = signal.routes;
     }
   });
 
@@ -153,15 +181,27 @@ export async function startAblyRelay(stream: AblyRelayStream, options: AblyRelay
 
   return {
     complete: async () => {
-      const event: RelayTopicEvent = { type: END_OF_STREAM };
+      // The relay identifies the call by its run, so a second call would be answered by the answer to the first.
+      if (called) {
+        throw ablyFailure({
+          message: 'relay.complete() was called more than once in one run of the workflow',
+          code: 40000,
+          statusCode: 400,
+          remediation:
+            'Call relay.complete() once in each run of the workflow, in a finally block around the code that publishes to the stream. Remove any other call.',
+        });
+      }
+      called = true;
+      const event: RelayTopicEvent = { type: COMPLETION, runId: info.runId };
       stream.topic(RELAY_TOPIC).publish(event);
-      if (!(await condition(() => outcomes !== undefined, completeTimeoutMs)) || !outcomes) {
+      if (!(await condition(() => answer !== undefined, completeTimeoutMs)) || !answer) {
         log.warn(
           'Ably: the relay did not confirm within completeTimeoutMs that it had relayed every event, so events may be lost when this workflow closes',
           { completeTimeoutMs },
         );
         return { status: 'timed-out', routes: [] };
       }
+      const outcomes = answer;
       const failed = outcomes.filter((route) => route.status === 'failed');
       if (failed.length > 0) {
         log.warn('Ably: relay routes failed, so their events after the failure were not relayed', {

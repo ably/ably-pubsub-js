@@ -6,7 +6,7 @@ import type { WorkflowStreamItem } from '@temporalio/workflow-streams/client';
 import {
   DEFAULT_CHECKPOINT_BUDGET,
   DEFAULT_IDLE_CHECKPOINT_MS,
-  END_OF_STREAM,
+  COMPLETION,
   RELAY_ACTIVITY_NAME,
   RELAY_TOPIC,
   RELAY_UNSUPPORTED_EVENT_TYPE,
@@ -17,6 +17,7 @@ import type {
   RelayActivityInput,
   RelayActivityResult,
   RelayCheckpoint,
+  RelayCompletionEvent,
   RelayTopicEvent,
 } from '../../common/relay.js';
 import { heartbeatUntilSettled } from '../activities.js';
@@ -241,10 +242,10 @@ class RouteRun {
 }
 
 /**
- * Reads the route's events from the source into `adapter` until the activity returns: once the route finishes, once
- * it has relayed `checkpointBudget` events, once the route has been quiet for `idleCheckpointMs` after an event, or
- * shortly before its deadline. Each checkpoint flushes the adapter first. A cancellation ends a wait for `flush()` or
- * `close()`, as it ends a read.
+ * Reads the route's events from the source into `adapter` until the activity returns: once it reads the event of a
+ * `relay.complete()` call, once the source has closed, once it has relayed `checkpointBudget` events, once the route
+ * has been quiet for `idleCheckpointMs` after an event, or shortly before its deadline. Each checkpoint flushes the
+ * adapter first. A cancellation ends a wait for `flush()` or `close()`, as it ends a read.
  *
  * When the run being read closes, the activity looks up how. If it continued as new, the activity carries on in the
  * next run, from the same offset, since the stream's state carries over. If the workflow is retried, the activity
@@ -307,8 +308,10 @@ async function relayUntilReturn(
     const event = next.value;
     run.offset = event.offset + 1;
     if (event.topic === RELAY_TOPIC) {
-      if (isEndOfStream(event.data)) {
-        return run.checkpoint('completed', await unlessCancelled(adapter.close(), activity));
+      const completedRunId = completedRunOf(event.data);
+      if (completedRunId !== undefined) {
+        // The source may publish more, be retried or continue as new, so the route carries on with a new adapter.
+        return { ...run.checkpoint('completed', await unlessCancelled(adapter.close(), activity)), completedRunId };
       }
       continue;
     }
@@ -435,8 +438,13 @@ async function nextOrClosed(
   }
 }
 
-function isEndOfStream(data: unknown): boolean {
-  return typeof data === 'object' && data !== null && (data as { type?: unknown }).type === END_OF_STREAM;
+/** The run whose `relay.complete()` call published an event on the relay's topic, or `undefined` for another event. */
+function completedRunOf(data: unknown): string | undefined {
+  const event = data as Partial<RelayCompletionEvent> | null;
+  if (typeof event !== 'object' || event === null || event.type !== COMPLETION) {
+    return undefined;
+  }
+  return typeof event.runId === 'string' ? event.runId : undefined;
 }
 
 /**

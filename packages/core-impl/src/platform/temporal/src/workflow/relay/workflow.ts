@@ -26,23 +26,31 @@ import type {
   RelayRouteOutcome,
 } from '../../common/relay.js';
 
-/** What the relay tells the source workflow once no route is relaying any more. */
+/** What the relay tells the source workflow in answer to `relay.complete()`. */
 export interface RelayCompletedSignal {
   /** The first run ID of the source's chain, so that a later workflow with the same ID ignores the signal. */
   sourceRunId: string;
-  /** How each route ended, in the order of the relay's routes. */
+  /**
+   * The run whose `relay.complete()` call the signal answers. Absent when every route has failed, which answers the
+   * call of whichever run receives the signal, since the relay has stopped.
+   */
+  completedRunId?: string;
+  /** How each route stands, in the order of the relay's routes. */
   routes: RelayRouteOutcome[];
 }
 
 /**
- * The signal that the relay sends to the source workflow once every route has either relayed the end-of-stream event
- * or failed. `relay.complete()` waits for it.
+ * The signal that the relay sends to the source workflow once every route has either relayed the event of a
+ * `relay.complete()` call or failed. `relay.complete()` waits for it.
  */
 export const relayCompletedSignal = defineSignal<[RelayCompletedSignal]>('ably.relay.completed');
 
 /** The state of one route, which the relay carries across its own Continue-As-New. */
 export interface RelayRouteState extends RelayCheckpoint {
-  status: 'running' | 'completed' | 'source-closed' | 'failed';
+  /** `source-closed` once the source has closed with no run to follow, and `failed` once the route's activity has. */
+  status: 'running' | 'source-closed' | 'failed';
+  /** The latest run whose `relay.complete()` event the route has relayed. */
+  completedRunId?: string;
   /** The route events skipped so far because the adapter rejected them as unsupported. */
   skipped?: number;
   /** Why the route failed, when it did. */
@@ -67,6 +75,8 @@ export interface AblyRelayWorkflowInput {
   activityOptions?: ActivityOptions;
   /** The state of each route, in the order of `routes`. Absent when the relay starts, and set by its Continue-As-New. */
   state?: RelayRouteState[];
+  /** The latest run whose `relay.complete()` call the relay has answered. Set by its Continue-As-New. */
+  answered?: string;
 }
 
 /**
@@ -90,7 +100,8 @@ export const DEFAULT_RELAY_ACTIVITY_OPTIONS: ActivityOptions = {
 
 /**
  * The relay workflow, started by `startAblyRelay()` as a child of the source workflow. It runs one chain of relay
- * activities for each route, concurrently, each from its route's last checkpoint, until every route has finished.
+ * activities for each route, concurrently, each from its route's last checkpoint, until the source workflow has closed
+ * or every route has failed.
  *
  * Register it with your other workflows by re-exporting it from your workflows module:
  *
@@ -98,11 +109,17 @@ export const DEFAULT_RELAY_ACTIVITY_OPTIONS: ActivityOptions = {
  * export { ablyRelayWorkflow } from '@ably/pubsub-server/temporal/workflow';
  * ```
  *
- * Each route ends when it relays the end-of-stream event, finds that the source has closed, or fails. A route that
- * fails, because its activity failed without being retried, stops on its own: the other routes carry on. Once no
- * route is running, the relay signals the source with each route's outcome, so that `relay.complete()` returns it,
- * unless a route found that the source has closed. If any route failed, the relay then ends as failed, so that it
- * shows as failed in Temporal and can be reset once the cause is fixed.
+ * Each route follows the source through its retries and Continue-As-New, and ends when it finds that the source has
+ * closed with no run to follow, or when it fails. A route that fails, because its activity failed without being
+ * retried, stops on its own: the other routes carry on.
+ *
+ * `relay.complete()` does not end the relay. Once every route has either relayed the event of a `relay.complete()`
+ * call or failed, the relay signals the run that made the call with each route's outcome, and carries on. So the
+ * source can call `relay.complete()` in a run that fails and is retried, and the relay still relays the retry. If
+ * every route has failed, the relay signals the source's latest run instead, which answers that run's call.
+ *
+ * Once no route is running, the relay ends. If any route failed, it ends as failed, so that it shows as failed in
+ * Temporal and can be reset once the cause is fixed.
  *
  * When Temporal suggests Continue-As-New, it waits for every activity that started before the suggestion to return,
  * then continues as new with every route's state. Until then, routes whose activities return keep relaying, so a
@@ -121,6 +138,32 @@ export async function ablyRelayWorkflow(input: AblyRelayWorkflowInput): Promise<
     ...input.activityOptions,
     retry: { ...DEFAULT_RELAY_ACTIVITY_OPTIONS.retry, ...input.activityOptions?.retry },
   });
+
+  let answered = input.answered;
+  /**
+   * Answers a run's `relay.complete()` call once every route has either relayed its event or failed, if the relay
+   * hasn't answered it yet. A run calls `relay.complete()` once, so the run identifies the call.
+   */
+  const answerCompletion = async (): Promise<void> => {
+    const relaying = state.filter((route) => route.status !== 'failed');
+    const runId = relaying[0]?.completedRunId;
+    // A route with no completed run, or with an earlier one, is still to reach the call that the others have.
+    // A route that found the source closed means there's no source left to tell.
+    if (
+      runId === undefined ||
+      runId === answered ||
+      relaying.some((route) => route.completedRunId !== runId || route.status === 'source-closed')
+    ) {
+      return;
+    }
+    // Set before the signal is sent, so that another route's activity returning meanwhile doesn't send it again.
+    answered = runId;
+    await signalSource(sourceWorkflowId, runId, {
+      sourceRunId: input.sourceRunId,
+      completedRunId: runId,
+      routes: outcomesOf(routes, state),
+    });
+  };
 
   // Activities are numbered as they start. Once Temporal suggests Continue-As-New, `suggestedAt` is the number of the
   // next one, and a route stops starting activities once none numbered below it is still running.
@@ -149,11 +192,14 @@ export async function ablyRelayWorkflow(input: AblyRelayWorkflowInput): Promise<
             options: input.checkpoints,
           });
           state[index] = {
-            status: result.status === 'checkpoint' ? 'running' : result.status,
+            status: result.status === 'source-closed' ? 'source-closed' : 'running',
             offset: result.offset,
             handoff: result.handoff,
             runId: result.runId,
             skipped: (state[index].skipped ?? 0) + result.skipped,
+            ...((result.completedRunId ?? state[index].completedRunId)
+              ? { completedRunId: result.completedRunId ?? state[index].completedRunId }
+              : {}),
           };
         } catch (err) {
           // A route whose activity fails without being retried stops, and the other routes carry on. The failure is
@@ -170,30 +216,20 @@ export async function ablyRelayWorkflow(input: AblyRelayWorkflowInput): Promise<
         } finally {
           running.delete(activity);
         }
+        // Either a route has passed a relay.complete() call, or it has failed and no longer holds up the answer.
+        await answerCompletion();
       }
     }),
   );
 
   if (state.some((route) => route.status === 'running')) {
-    await continueAsNew<typeof ablyRelayWorkflow>({ ...input, state });
+    await continueAsNew<typeof ablyRelayWorkflow>({ ...input, state, ...(answered ? { answered } : {}) });
   }
-  const outcomes: RelayRouteOutcome[] = routes.map((route, index) => ({
-    channel: route.channel,
-    topics: route.topics,
-    status: state[index].status === 'failed' ? 'failed' : 'completed',
-    skipped: state[index].skipped ?? 0,
-    ...(state[index].error ? { error: state[index].error } : {}),
-  }));
-  // A route that found the source closed means there's no source left to tell.
-  if (!state.some((route) => route.status === 'source-closed')) {
-    const signal: RelayCompletedSignal = { sourceRunId: input.sourceRunId, routes: outcomes };
-    // A completed route read the end-of-stream event in the run that published it, so the signal goes to that run.
-    // If every route failed, no run is known to be current, and the signal goes to the latest run, which ignores it
-    // unless it belongs to this source's chain.
-    const runIds = new Set(state.filter((route) => route.status === 'completed').map((route) => route.runId));
-    for (const runId of runIds.size > 0 ? runIds : [undefined]) {
-      await signalSource(sourceWorkflowId, runId, signal);
-    }
+  const outcomes = outcomesOf(routes, state);
+  if (state.every((route) => route.status === 'failed')) {
+    // No run is known to be current, so the signal goes to the latest run, which ignores it unless it belongs to this
+    // source's chain. It answers that run's relay.complete() call, since no route is left to relay.
+    await signalSource(sourceWorkflowId, undefined, { sourceRunId: input.sourceRunId, routes: outcomes });
   }
   const failed = outcomes.filter((route) => route.status === 'failed');
   if (failed.length > 0) {
@@ -208,6 +244,17 @@ export async function ablyRelayWorkflow(input: AblyRelayWorkflowInput): Promise<
   }
 }
 
+/** How each route stands, as `relay.complete()` reports it. */
+function outcomesOf(routes: RelayRoute[], state: RelayRouteState[]): RelayRouteOutcome[] {
+  return routes.map((route, index) => ({
+    channel: route.channel,
+    topics: route.topics,
+    status: state[index].status === 'failed' ? 'failed' : 'completed',
+    skipped: state[index].skipped ?? 0,
+    ...(state[index].error ? { error: state[index].error } : {}),
+  }));
+}
+
 /** The message and type of the error that a relay activity failed with. */
 function failureOf(err: ActivityFailure): { message: string; type?: string } {
   const cause = err.cause;
@@ -218,7 +265,7 @@ function failureOf(err: ActivityFailure): { message: string; type?: string } {
 }
 
 /**
- * Tells the source workflow how each route ended. The run may have closed already, for example because
+ * Tells the source workflow how each route stands. The run may have closed already, for example because
  * `relay.complete()` timed out, so a failure to signal it is logged rather than failing the relay.
  */
 async function signalSource(

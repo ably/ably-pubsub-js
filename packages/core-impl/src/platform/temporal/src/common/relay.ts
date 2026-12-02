@@ -1,5 +1,5 @@
 // The contract between the relay workflow and the relay activity: the activity name, its input and its result, and
-// the reserved topic through which a source workflow signals the end of its stream.
+// the reserved topic through which a source workflow asks the relay to confirm what it has relayed.
 //
 // Shared between the workflow and worker entry points, so this module must stay workflow-safe. It imports nothing at
 // runtime.
@@ -17,8 +17,11 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | { [key:
  */
 export const RELAY_TOPIC = '__ably';
 
-/** The `type` of the event on {@link RELAY_TOPIC} that marks the end of the source workflow's stream. */
-export const END_OF_STREAM = '__ably_end_of_stream';
+/**
+ * The `type` of the event on {@link RELAY_TOPIC} that `relay.complete()` publishes. A route that reads it has relayed
+ * every event published before that call. It does not end the relay, which carries on until the source closes.
+ */
+export const COMPLETION = '__ably_completion';
 
 /**
  * The `type` of the event on {@link RELAY_TOPIC} that a relay activity publishes to end the reads that the source
@@ -26,10 +29,15 @@ export const END_OF_STREAM = '__ably_end_of_stream';
  */
 export const WAKE = '__ably_wake';
 
-/** An event on {@link RELAY_TOPIC}. */
-export interface RelayTopicEvent {
-  type: typeof END_OF_STREAM | typeof WAKE;
+/** The event on {@link RELAY_TOPIC} that `relay.complete()` publishes. */
+export interface RelayCompletionEvent {
+  type: typeof COMPLETION;
+  /** The run of the source workflow that called `relay.complete()`. A run calls it once, so this identifies the call. */
+  runId: string;
 }
+
+/** An event on {@link RELAY_TOPIC}. */
+export type RelayTopicEvent = RelayCompletionEvent | { type: typeof WAKE };
 
 /** The name under which the relay activity is registered on the worker. */
 export const RELAY_ACTIVITY_NAME = 'ably.relay.route';
@@ -53,7 +61,7 @@ export interface RelayCheckpoint {
   handoff: JsonValue | null;
   /**
    * The run of the source workflow that `offset` belongs to. A route starts from the source's first run, and follows
-   * each Continue-As-New to the next.
+   * each Continue-As-New and each retry to the next.
    */
   runId: string;
 }
@@ -91,11 +99,15 @@ export interface RelayActivityInput {
  *
  * - `checkpoint`: the activity reached its budget, went quiet, or neared its deadline. The route is still running,
  *   and the next activity continues from the checkpoint.
- * - `completed`: the source workflow published the end-of-stream event. The adapter is closed.
- * - `source-closed`: the source workflow closed without publishing the end-of-stream event. The adapter is closed.
+ * - `completed`: the route read the event of a `relay.complete()` call, made by the run `completedRunId`. The adapter
+ *   is closed. The route is still running: the next activity continues from the checkpoint with a new adapter, in case
+ *   the source publishes more, is retried or continues as new.
+ * - `source-closed`: the source workflow closed, and no run follows it. The adapter is closed, and the route is over.
  */
 export interface RelayActivityResult extends RelayCheckpoint {
   status: 'checkpoint' | 'completed' | 'source-closed';
+  /** The run whose `relay.complete()` event the route read, when `status` is `completed`. */
+  completedRunId?: string;
   /** The route events this activity skipped because its adapter rejected them as unsupported. */
   skipped: number;
 }
@@ -111,14 +123,14 @@ export interface RelayActivityResult extends RelayCheckpoint {
  */
 export const RELAY_UNSUPPORTED_EVENT_TYPE = 'AblyRelayUnsupportedEvent';
 
-/** How one route of a relay ended. */
+/** How one route of a relay stood when it answered a `relay.complete()` call. */
 export interface RelayRouteOutcome {
   /** The route's Ably channel. */
   channel: string;
   /** The route's Workflow Stream topics. */
   topics: string[];
   /**
-   * `completed` when the route relayed every event before the end-of-stream event. `failed` when its activity failed
+   * `completed` when the route relayed every event published before the call. `failed` when its activity failed
    * and wasn't retried, for example because the channel refused a publish permanently. The route's other events were
    * not relayed after that point, and any response it was streaming was left open.
    */

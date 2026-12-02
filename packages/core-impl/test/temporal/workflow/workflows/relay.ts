@@ -20,6 +20,15 @@ export interface RelaySourceInput {
    * closed run's stream can't be read, so the test sends the signal once the relay has read what it checks.
    */
   fail?: boolean;
+  /**
+   * Call `relay.complete()` before failing, as a `finally` block would, rather than waiting for the `fail` signal or
+   * for `holdMs`.
+   */
+  completeBeforeFailing?: boolean;
+  /** Call `relay.complete()` before continuing as new, as a `finally` block that the Continue-As-New leaves through would. */
+  completeBeforeContinuing?: boolean;
+  /** Also call `relay.complete()` once this many events have been published, so that the last call is a second one. */
+  completeAfter?: number;
   /** As `fail`, but only on the workflow's first attempt, so that its retry completes. */
   failFirstAttempt?: boolean;
   /** Return what `relay.complete()` resolved with, rather than `'done'`. */
@@ -57,7 +66,13 @@ export async function relaySource(input: RelaySourceInput): Promise<string | Abl
     published++;
     // Space the events out, so that the relay reads them across several polls.
     await sleep(10);
+    if (published === input.completeAfter) {
+      await relay.complete();
+    }
     if (published === input.continueAsNewAfter) {
+      if (input.completeBeforeContinuing) {
+        await relay.complete();
+      }
       await stream.continueAsNew<typeof relaySource>((streamState) => [
         { ...input, events, continueAsNewAfter: undefined, streamState },
       ]);
@@ -67,8 +82,13 @@ export async function relaySource(input: RelaySourceInput): Promise<string | Abl
   if (input.holdMs) {
     await sleep(input.holdMs);
   }
-  if (input.fail) {
+  const failing = input.fail || (input.failFirstAttempt && workflowInfo().attempt === 1);
+  if (failing && input.completeBeforeFailing) {
+    await relay.complete();
+  } else if (input.fail) {
     await condition(() => failSignalled);
+  }
+  if (input.fail) {
     throw ApplicationFailure.nonRetryable('the source failed');
   }
   if (input.failFirstAttempt && workflowInfo().attempt === 1) {

@@ -572,7 +572,7 @@ export class MessageStream implements API.MessageStream {
         code: 40000,
         statusCode: 400,
         remediation:
-          'Remove the cipher with channel.setOptions({ cipher: null }) before you write to the stream again.',
+          'Remove the cipher with channel.setOptions({ cipher: undefined }) before you write to the stream again.',
       });
     }
   }

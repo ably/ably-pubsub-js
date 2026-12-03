@@ -1,7 +1,7 @@
 /**
  * UTS Integration: REST Mutable Messages Tests
  *
- * Spec points: RSL1n, RSL11, RSL14, RSL15, RSAN1, RSAN2, RSAN3
+ * Spec points: RSL1n, RSL11, RSL14, RSL15, RSL15g, RSL15h, MPD3, TM9f5, RSAN1, RSAN2, RSAN3
  * Source: uts/rest/integration/mutable_messages.md
  */
 
@@ -16,6 +16,16 @@ import {
   pollUntilSuccess,
 } from './sandbox';
 import { describeEachProtocol } from '../../helpers/protocol_variants';
+
+const ORIGINAL_TEXT = '{ "content" : [ {"text":"Hel"} ], "tmp": 1, "n": 1.0 }';
+/** The value of ORIGINAL_TEXT once patched */
+const PATCHED_VALUE = { content: [{ text: 'Hello "world"' }, 'end'], n: 1, obj: { spaced: 1 } };
+
+/** The message with the given serial, once its version is versionSerial, or null until then */
+async function getVersion(channel: any, serial: string, versionSerial: string | null): Promise<any> {
+  const msg = await channel.getMessage(serial);
+  return msg.version?.serial === versionSerial ? msg : null;
+}
 
 describeEachProtocol('uts/rest/integration/mutable_messages', function (protocol) {
   this.timeout(120000);
@@ -269,6 +279,214 @@ describeEachProtocol('uts/rest/integration/mutable_messages', function (protocol
     expect(appendResult).to.have.property('versionSerial');
     expect(appendResult.versionSerial).to.be.a('string');
     expect((appendResult.versionSerial as string).length).to.be.greaterThan(0);
+  });
+
+  /**
+   * RSL15 - patchMessage patches values inside JSON data and headers
+   *
+   * Ably accepts the patches the SDK sends, and applies its data and header
+   * operations to the stored message, as getMessage() shows.
+   */
+  // UTS: rest/integration/RSL15/patch-message-3
+  it('RSL15 - patchMessage patches values inside JSON data and headers', async function () {
+    const client = new Ably.Http({
+      key: getApiKey(),
+      endpoint: SANDBOX_ENDPOINT,
+      useBinaryProtocol: protocol === 'msgpack',
+    });
+
+    const channel = client.channels.get(uniqueChannelName('mutable:test-RSL15-patch'));
+
+    // Publish a message with JSON object data and headers
+    const publishResult = await channel.publish({
+      name: 'patchable',
+      data: { content: [{ text: 'Hel' }], status: 'draft', tmp: true },
+      extras: { headers: { draft: 'true', author: 'a' } },
+    });
+    const serial = publishResult.serials[0] as string;
+
+    // Patch values inside data, and the headers
+    const patchResult = await channel.patchMessage(
+      {
+        serial,
+        patches: {
+          data: [
+            { op: 'append', path: '/content/0/text', data: 'lo' },
+            { op: 'set', path: '/status', data: 'done' },
+            { op: 'set', path: '/count', data: 2 },
+            { op: 'set', path: '/content/-', data: { text: 'world' } },
+            { op: 'remove', path: '/tmp' },
+          ],
+          extras: {
+            headers: [
+              { op: 'set', key: 'status', value: 'complete' },
+              { op: 'remove', key: 'draft' },
+            ],
+          },
+        },
+      } as any,
+      { description: 'patched content' },
+    );
+
+    expect(patchResult.versionSerial).to.be.a('string');
+    expect((patchResult.versionSerial as string).length).to.be.greaterThan(0);
+
+    // Poll until the patched version is visible
+    const patchedMsg = await pollUntilSuccess(() => getVersion(channel, serial, patchResult.versionSerial));
+
+    expect(patchedMsg.serial).to.equal(serial);
+    expect(patchedMsg.name).to.equal('patchable');
+    expect(patchedMsg.action).to.equal('message.update');
+    expect(patchedMsg.version!.description).to.equal('patched content');
+    expect(patchedMsg.data).to.deep.equal({
+      content: [{ text: 'Hello' }, { text: 'world' }],
+      status: 'done',
+      count: 2,
+    });
+    expect(patchedMsg.extras.headers).to.deep.equal({ author: 'a', status: 'complete' });
+  });
+
+  /**
+   * RSL15g, MPD3 - patch values of every type are applied as sent
+   *
+   * Ably decodes the value of each operation, as the SDK encodes it with the
+   * current protocol, into the value that the SDK was given.
+   */
+  // UTS: rest/integration/RSL15g/patch-values-round-trip-0
+  it('RSL15g - patch values of every type are applied as sent', async function () {
+    const client = new Ably.Http({
+      key: getApiKey(),
+      endpoint: SANDBOX_ENDPOINT,
+      useBinaryProtocol: protocol === 'msgpack',
+    });
+
+    const channel = client.channels.get(uniqueChannelName('mutable:test-RSL15g-values'));
+
+    const publishResult = await channel.publish('values', { initial: true });
+    const serial = publishResult.serials[0] as string;
+
+    const patchResult = await channel.patchMessage({
+      serial,
+      patches: {
+        data: [
+          { op: 'set', path: '/string', data: 'text' },
+          { op: 'set', path: '/number', data: 42 },
+          { op: 'set', path: '/boolean', data: false },
+          { op: 'set', path: '/null', data: null },
+          { op: 'set', path: '/object', data: { b: 1 } },
+          { op: 'set', path: '/array', data: [1, 'two'] },
+        ],
+      },
+    } as any);
+
+    const patchedMsg = await pollUntilSuccess(() => getVersion(channel, serial, patchResult.versionSerial));
+
+    expect(patchedMsg.data).to.deep.equal({
+      initial: true,
+      string: 'text',
+      number: 42,
+      boolean: false,
+      null: null,
+      object: { b: 1 },
+      array: [1, 'two'],
+    });
+  });
+
+  /**
+   * RSL15, TM9f5 - patchMessage patches JSON text held in string data
+   *
+   * Ably patches JSON text and stores JSON text with the value that
+   * Message.applyPatch is specified to give. The test compares the parsed
+   * value, not the text.
+   */
+  // UTS: rest/integration/RSL15/patch-json-text-4
+  it('RSL15 - patchMessage patches JSON text held in string data', async function () {
+    const client = new Ably.Http({
+      key: getApiKey(),
+      endpoint: SANDBOX_ENDPOINT,
+      useBinaryProtocol: protocol === 'msgpack',
+    });
+
+    const channel = client.channels.get(uniqueChannelName('mutable:test-RSL15-patch-text'));
+
+    // A string, not an object: it is sent and stored as text, with no encoding
+    const publishResult = await channel.publish('text', ORIGINAL_TEXT);
+    const serial = publishResult.serials[0] as string;
+
+    const patchResult = await channel.patchMessage({
+      serial,
+      patches: {
+        data: [
+          { op: 'append', path: '/content/0/text', data: 'lo "world"' },
+          { op: 'set', path: '/content/-', data: 'end' },
+          { op: 'remove', path: '/tmp' },
+          { op: 'set', path: '/obj', data: { spaced: 1 } },
+        ],
+      },
+    } as any);
+
+    const patchedMsg = await pollUntilSuccess(() => getVersion(channel, serial, patchResult.versionSerial));
+
+    expect(patchedMsg.data).to.be.a('string');
+    expect(JSON.parse(patchedMsg.data)).to.deep.equal(PATCHED_VALUE);
+    expect(patchedMsg.encoding || null).to.equal(null);
+  });
+
+  /**
+   * RSL15h - patchMessage fails on an encrypted channel, while updateMessage works
+   *
+   * The patch is not sent: the stored message has only the original version
+   * and the update's, whose data is encrypted and decrypted.
+   */
+  // UTS: rest/integration/RSL15h/patch-encrypted-channel-rejected-0
+  it('RSL15h - patchMessage fails on an encrypted channel, while updateMessage works', async function () {
+    const client = new Ably.Http({
+      key: getApiKey(),
+      endpoint: SANDBOX_ENDPOINT,
+      useBinaryProtocol: protocol === 'msgpack',
+    });
+
+    const channel = client.channels.get(uniqueChannelName('mutable:test-RSL15h-encrypted'), {
+      cipher: { key: Buffer.from('WUP6u0K7MXI5Zeo0VppPwg==', 'base64'), algorithm: 'aes', mode: 'cbc' },
+    });
+
+    const publishResult = await channel.publish('secret', { text: 'Hel' });
+    const serial = publishResult.serials[0] as string;
+
+    let patchError: any;
+    try {
+      await channel.patchMessage({
+        serial,
+        patches: { data: [{ op: 'append', path: '/text', data: 'lo' }] },
+      } as any);
+    } catch (err) {
+      patchError = err;
+    }
+
+    const updateResult = await channel.updateMessage({ serial, data: { text: 'Hello' } } as any, {
+      description: 'updated',
+    });
+
+    const updatedMsg = await pollUntilSuccess(() => getVersion(channel, serial, updateResult.versionSerial));
+
+    const versions = await pollUntilSuccess(async () => {
+      const page = await channel.getMessageVersions(serial);
+      return page.items.length >= 2 ? page : null;
+    });
+
+    expect(patchError, 'expected patchMessage to fail').to.exist;
+    expect(patchError.code).to.equal(40000);
+    expect(patchError.statusCode).to.equal(400);
+
+    expect(updatedMsg.action).to.equal('message.update');
+    expect(updatedMsg.data).to.deep.equal({ text: 'Hello' });
+    expect(updatedMsg.version.description).to.equal('updated');
+
+    // The original and the update, and no version from the patch
+    expect(versions.items).to.have.length(2);
+    for (const item of versions.items) {
+      expect([serial, updateResult.versionSerial]).to.include(item.version!.serial);
+    }
   });
 
   /**

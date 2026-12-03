@@ -73,7 +73,7 @@
     "@ably/pubsub-core": "3.3.0",
     "dequal": "^2.0.3",
     "got": "^11.8.5",
-    "ws": "^8.17.1"
+    "ws": "^8.23.0"
   },
   "peerDependencies": {
     "@temporalio/activity": "1.x",

@@ -1,7 +1,7 @@
 /**
  * UTS Integration: Realtime Mutable Messages & Annotations Tests
  *
- * Spec points: RTL28, RTL31, RTL32, RTAN1, RTAN2, RTAN4
+ * Spec points: RTL28, RTL31, RTL32, MPD4, TM9, RTAN1, RTAN2, RTAN4
  * Source: uts/realtime/integration/mutable_messages_test.md
  */
 
@@ -21,6 +21,16 @@ import {
 } from './sandbox';
 import { describeEachProtocol } from '../../helpers/protocol_variants';
 
+const ORIGINAL_TEXT = '{ "content" : [ {"text":"Hel"} ], "tmp": 1, "n": 1.0 }';
+/** The value of ORIGINAL_TEXT once patched */
+const PATCHED_VALUE = { content: [{ text: 'Hello "world"' }, 'end'], n: 1, obj: { spaced: 1 } };
+
+/** The message with the given serial, once its version is versionSerial, or null until then */
+async function getVersion(channel: any, serial: string, versionSerial: string | null): Promise<any> {
+  const msg = await channel.getMessage(serial);
+  return msg.version?.serial === versionSerial ? msg : null;
+}
+
 describeEachProtocol('uts/realtime/integration/mutable_messages', function (protocol) {
   this.timeout(120000);
 
@@ -31,6 +41,32 @@ describeEachProtocol('uts/realtime/integration/mutable_messages', function (prot
   after(async function () {
     await teardownSandbox();
   });
+
+  /** Connects a publisher and a subscriber, attached to one channel, collecting what the subscriber receives */
+  async function connectedPair(channelPrefix: string) {
+    const channelName = uniqueChannelName(channelPrefix);
+    const options = {
+      key: getApiKey(),
+      endpoint: SANDBOX_ENDPOINT,
+      autoConnect: false,
+      useBinaryProtocol: protocol === 'msgpack',
+    };
+    const clientA = new Ably.Realtime(options);
+    trackClient(clientA);
+    const clientB = new Ably.Realtime(options);
+    trackClient(clientB);
+    await connectAndWait(clientA);
+    await connectAndWait(clientB);
+
+    const channelA = clientA.channels.get(channelName);
+    const channelB = clientB.channels.get(channelName);
+    await channelB.attach();
+    const received: any[] = [];
+    await channelB.subscribe((msg: any) => received.push(msg));
+    await channelA.attach();
+
+    return { clientA, clientB, channelA, channelB, received };
+  }
 
   /**
    * RTL32 — Update a message via realtime and observe on subscriber
@@ -334,6 +370,165 @@ describeEachProtocol('uts/realtime/integration/mutable_messages', function (prot
 
     expect(received[3].action).to.equal('message.delete');
     expect(received[3].serial).to.equal(serial);
+
+    await closeAndWait(clientA);
+    await closeAndWait(clientB);
+  });
+
+  /**
+   * RTL32, MPD4, TM9 — Patch a message via realtime, observe and apply on subscriber
+   *
+   * The patch is delivered to a subscriber on a separate connection, with its
+   * operations as received per MPD4, and applying it to the original message the
+   * subscriber received gives the message that getMessage() returns.
+   */
+  // UTS: realtime/integration/RTL32/patch-message-observed-4
+  it('RTL32 - patch message observed and applied on subscriber', async function () {
+    const { clientA, clientB, channelA, channelB, received } = await connectedPair('mutable:rt-patch');
+
+    // Publish a message with JSON object data and headers
+    await channelA.publish({
+      name: 'patchable',
+      data: { content: [{ text: 'Hel' }], status: 'draft', tmp: true },
+      extras: { headers: { draft: 'true', author: 'a' } },
+    });
+    await pollUntil(() => (received.length >= 1 ? true : null), { interval: 200, timeout: 10000 });
+
+    const original = received[0];
+    const serial = original.serial;
+
+    // Patch via realtime
+    const patchResult = await channelA.patchMessage(
+      {
+        serial,
+        patches: {
+          data: [
+            { op: 'append', path: '/content/0/text', data: 'lo' },
+            { op: 'set', path: '/status', data: 'done' },
+            { op: 'set', path: '/count', data: 2 },
+            { op: 'set', path: '/content/-', data: { text: 'world' } },
+            { op: 'remove', path: '/tmp' },
+          ],
+          extras: {
+            headers: [
+              { op: 'set', key: 'status', value: 'complete' },
+              { op: 'remove', key: 'draft' },
+            ],
+          },
+        },
+      } as any,
+      { description: 'patched content' },
+    );
+
+    // Wait for client B to receive the patch
+    await pollUntil(() => (received.length >= 2 ? true : null), { interval: 200, timeout: 10000 });
+    const patchMsg = received[1];
+
+    // Apply the patch to the message client B received
+    const patched = Ably.Realtime.Message.applyPatch(original, patchMsg);
+
+    // Read the message that Ably stores
+    const stored = await pollUntilSuccess(() => getVersion(channelB, serial, patchResult.versionSerial));
+
+    expect(patchResult.versionSerial).to.be.a('string');
+    expect((patchResult.versionSerial as string).length).to.be.greaterThan(0);
+
+    // Client B received the patch, with its operations as received per MPD4
+    expect(patchMsg.action).to.equal('message.patch');
+    expect(patchMsg.serial).to.equal(serial);
+    expect(patchMsg.version.serial).to.equal(patchResult.versionSerial);
+
+    const ops = patchMsg.patches.data;
+    expect(ops).to.have.length(5);
+    expect(ops[0].op).to.equal('append');
+    expect(ops[0].path).to.equal('/content/0/text');
+    expect(ops[0].data).to.equal('lo');
+    expect(ops[0].encoding || null).to.equal(null);
+    expect(ops[1].op).to.equal('set');
+    expect(ops[1].path).to.equal('/status');
+    expect(ops[1].data).to.equal('done');
+    expect(ops[1].encoding || null).to.equal(null);
+    // MPD4a — JSON values stay as JSON text, with encoding "json"
+    expect(ops[2].op).to.equal('set');
+    expect(ops[2].path).to.equal('/count');
+    expect(ops[2].data).to.be.a('string');
+    expect(JSON.parse(ops[2].data)).to.equal(2);
+    expect(ops[2].encoding).to.equal('json');
+    expect(ops[3].op).to.equal('set');
+    expect(ops[3].path).to.equal('/content/-');
+    expect(ops[3].data).to.be.a('string');
+    expect(JSON.parse(ops[3].data)).to.deep.equal({ text: 'world' });
+    expect(ops[3].encoding).to.equal('json');
+    expect(ops[4].op).to.equal('remove');
+    expect(ops[4].path).to.equal('/tmp');
+    expect(ops[4].data == null).to.equal(true);
+
+    const headers = patchMsg.patches.extras.headers;
+    expect(headers).to.deep.equal([
+      { op: 'set', key: 'status', value: 'complete' },
+      { op: 'remove', key: 'draft' },
+    ]);
+
+    // Applying the patch gives the message that Ably stores
+    expect(patched.serial).to.equal(serial);
+    expect(patched.action).to.equal('message.update');
+    expect(stored.action).to.equal('message.update');
+    expect(patched.version!.serial).to.equal(stored.version.serial);
+    expect(patched.data).to.deep.equal({
+      content: [{ text: 'Hello' }, { text: 'world' }],
+      status: 'done',
+      count: 2,
+    });
+    expect(stored.data).to.deep.equal(patched.data);
+    expect(patched.extras.headers).to.deep.equal({ author: 'a', status: 'complete' });
+    expect(stored.extras.headers).to.deep.equal(patched.extras.headers);
+
+    await closeAndWait(clientA);
+    await closeAndWait(clientB);
+  });
+
+  /**
+   * RTL32, TM9f5 — Patch applied to JSON text matches the stored value
+   *
+   * Applying a received patch to JSON text gives JSON text representing the
+   * same value as the text that getMessage() returns. The test compares the
+   * parsed values, not the text.
+   */
+  // UTS: realtime/integration/RTL32/patch-json-text-apply-5
+  it('RTL32 - patch applied to JSON text matches the stored value', async function () {
+    const { clientA, clientB, channelA, channelB, received } = await connectedPair('mutable:rt-patch-text');
+
+    // A string, not an object: it is sent, stored and delivered as text
+    await channelA.publish('text', ORIGINAL_TEXT);
+    await pollUntil(() => (received.length >= 1 ? true : null), { interval: 200, timeout: 10000 });
+
+    const original = received[0];
+    const serial = original.serial;
+
+    const patchResult = await channelA.patchMessage({
+      serial,
+      patches: {
+        data: [
+          { op: 'append', path: '/content/0/text', data: 'lo "world"' },
+          { op: 'set', path: '/content/-', data: 'end' },
+          { op: 'remove', path: '/tmp' },
+          { op: 'set', path: '/obj', data: { spaced: 1 } },
+        ],
+      },
+    } as any);
+
+    await pollUntil(() => (received.length >= 2 ? true : null), { interval: 200, timeout: 10000 });
+
+    const patched = Ably.Realtime.Message.applyPatch(original, received[1]);
+
+    const stored = await pollUntilSuccess(() => getVersion(channelB, serial, patchResult.versionSerial));
+
+    expect(original.data).to.equal(ORIGINAL_TEXT);
+    expect(patched.data).to.be.a('string');
+    expect(JSON.parse(patched.data)).to.deep.equal(PATCHED_VALUE);
+    expect(patched.encoding || null).to.equal(null);
+    expect(stored.data).to.be.a('string');
+    expect(JSON.parse(stored.data)).to.deep.equal(JSON.parse(patched.data));
 
     await closeAndWait(clientA);
     await closeAndWait(clientB);

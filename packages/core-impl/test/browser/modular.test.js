@@ -8,6 +8,7 @@ import {
   decodeEncryptedMessage,
   decodeMessages,
   decodeEncryptedMessages,
+  applyMessagePatch,
   decodeEncryptedPresenceMessage,
   decodeEncryptedPresenceMessages,
   Crypto,
@@ -428,6 +429,22 @@ function registerAblyModularTests(Helper) {
           for (let i = 0; i < decodedFromEncoded.length; i++) {
             this.test.helper.testMessageEquality(decodedFromEncoded[i], decodedFromEncrypted[i]);
           }
+        });
+      });
+
+      describe('applyMessagePatch', () => {
+        /** @nospec */
+        it('applies a message.patch', async function () {
+          const message = await decodeMessage({ serial: 's1', data: '{"a":"x"}', encoding: 'json' });
+          const patch = await decodeMessage({
+            serial: 's1',
+            action: 6,
+            version: { serial: 'v2' },
+            patches: { data: [{ op: 'append', path: '/a', data: 'y' }] },
+          });
+          const patched = applyMessagePatch(message, patch);
+          expect(patched.data).to.deep.equal({ a: 'xy' });
+          expect(patched.version.serial).to.equal('v2');
         });
       });
 

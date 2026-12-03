@@ -80,6 +80,12 @@ export function createActivities(client: Ably.PubSubHttpClient): AblyActivities 
         return encode(await leases.use(name, (channel) => channel.appendMessage(message, operation, options)));
       }, NOT_IDEMPOTENT),
 
+    [ActivityNames.patchMessage]: (input) =>
+      run(async () => {
+        const { channel: name, message, operation, options } = input;
+        return encode(await leases.use(name, (channel) => channel.patchMessage(message, operation, options)));
+      }, NOT_IDEMPOTENT),
+
     [ActivityNames.getMessageVersions]: (input) =>
       run(async () => {
         const { channel: name, serialOrMessage, params } = input;

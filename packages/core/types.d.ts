@@ -2590,13 +2590,13 @@ export declare interface RealtimeChannel extends EventEmitter<channelEventCallba
    */
   appendMessage(message: Message, operation?: MessageOperation, options?: PublishOptions): Promise<UpdateDeleteResult>;
   /**
-   * Patches an existing message: atomically sets, appends to or removes values inside its JSON `data`, and sets or removes its headers. Only the `patches` field changes the message. Subscribers receive the patch as a `message.patch`, and apply it to their copy with {@link Message.applyPatch}.
+   * Patches an existing message: atomically sets, appends to or removes values inside its JSON `data`, and sets or removes its headers. The request carries every field of the message you pass, not only `patches`, so pass a message with just `serial` and `patches`, such as `{ serial: message.serial, patches }`, rather than a message you received. Subscribers receive the patch as a `message.patch`, and apply it to the message with {@link Message.applyPatch}. Patches cannot be encrypted, so this fails on a channel with a `cipher`; use `updateMessage` there instead.
    *
    * The channel must be configured to allow message appends, enabled by a [rule](https://ably.com/docs/channels#rules).
    *
    * The supplied {@link Message} must carry a populated `serial`. A newly constructed {@link Message} has none, so the call rejects with an {@link ErrorInfo}.
    *
-   * @param message - A {@link Message} object containing a populated `serial` field and the `patches` to apply.
+   * @param message - A {@link Message} object containing a populated `serial` field and the `patches` to apply. Its other fields are sent too.
    * @param operation - An optional {@link MessageOperation} object containing metadata about the patch operation.
    * @param options - Optional parameters to modify how the publish is made.
    * @returns A promise which, upon success, will be fulfilled with an {@link UpdateDeleteResult} object containing the serial of the new version of the message. Upon failure, the promise will be rejected with an {@link ErrorInfo} object which explains the error.
@@ -2838,7 +2838,7 @@ export interface Message {
    */
   annotations?: MessageAnnotations;
   /**
-   * The changes a `message.patch` makes to the message identified by `serial`. Use {@link Message.applyPatch} to apply them to your copy of the message.
+   * The changes a `message.patch` makes to the message identified by `serial`. Use {@link Message.applyPatch} to apply them to the message.
    */
   patches?: MessagePatches;
 }
@@ -2899,7 +2899,7 @@ export interface MessagePatchUserClaimOperation {
  */
 export interface MessagePatchDataOperation {
   /**
-   * The operation: `set` puts a value at the location, `append` adds a string to the end of a string (or binary to the end of binary `data`), and `remove` deletes a field of an object or an element of an array.
+   * The operation: `set` puts a value at the location, `append` adds a string to the end of a string, or binary to the end of binary `data`, and `remove` deletes a field of an object or an element of an array.
    */
   op: 'set' | 'append' | 'remove';
   /**
@@ -2907,11 +2907,11 @@ export interface MessagePatchDataOperation {
    */
   path?: string;
   /**
-   * The value the operation uses. When publishing, objects, arrays, numbers, booleans and `null` are sent as JSON values. On a received patch, a JSON value stays as JSON text, with an `encoding` of `json`, so that you can parse it into the type of the field it changes.
+   * The value the operation uses, which depends on `op`: for `set`, a string, binary, or any JSON value, including an object, array, number, boolean or `null`; for `append`, a string or binary; and for `remove`, none. It can be binary only for an operation without a `path`, to append to or set the whole of binary `data`. When publishing, a `set` value that is neither a string nor binary is sent as JSON text, with an `encoding` of `json`, and `patchMessage` fails with code 40000 for data that does not suit `op`. On a received patch, a JSON value stays as JSON text, with an `encoding` of `json`, so that you can parse it into the type of the field it changes.
    */
   data?: any;
   /**
-   * `json` if `data` is JSON text, and otherwise typically empty, as the SDK encodes and decodes `data` as it does a message's `data`.
+   * `json` if `data` is JSON text, and otherwise empty. When publishing, no other encoding is allowed. A received operation that sets the whole of `data` can carry any encoding a message's `data` can.
    */
   encoding?: string;
 }
@@ -3133,7 +3133,7 @@ declare namespace MessageActions {
   /**
    * Message action for a patched message. The `serial` field identifies the message being patched,
    * and the `patches` field holds the changes to apply to it. Use {@link Message.applyPatch} to
-   * apply them to your copy of the message.
+   * apply them to the message.
    */
   type MESSAGE_PATCH = 'message.patch';
 }
@@ -3203,31 +3203,31 @@ export declare class Message {
   static fromEncodedArray(JsonArray: any[], channelOptions?: ChannelOptions): Promise<InboundMessage[]>;
 
   /**
-   * Applies a `message.patch` to your copy of the message it patches, and returns a new copy that looks as if you had received the latest version of the message as a `message.update`. The copy it is given is not changed, and the new copy shares with it only the parts of `data` that the patch does not change.
+   * Applies a `message.patch` to the message it patches, and returns a new message that looks as if you had received the latest version of the message as a `message.update`. The message passed in is not changed, and the returned message shares with it only the parts of `data` that the patch does not change.
    *
    * ```javascript
    * channel.subscribe((message) => {
    *   switch (message.action) {
    *     case 'message.create':
    *     case 'message.update':
-   *       copies.set(message.serial, message);
+   *       messages.set(message.serial, message);
    *       break;
    *     case 'message.patch':
-   *       copies.set(message.serial, Message.applyPatch(copies.get(message.serial), message));
+   *       messages.set(message.serial, Message.applyPatch(messages.get(message.serial), message));
    *       break;
    *   }
    * });
    * ```
    *
-   * To patch JSON you keep outside an Ably message, such as in your own database, pass it as the copy's `data`, as a string or binary:
+   * To patch JSON you keep outside an Ably message, such as in your own database, pass it as the message's `data`, as a string:
    *
    * ```javascript
    * const patched = Message.applyPatch({ serial: patch.serial, data: json }, patch).data;
    * ```
    *
-   * @param message - Your copy of the message, received as a `message.create` or `message.update`, or returned by an earlier `applyPatch`.
+   * @param message - The message to patch, received as a `message.create` or `message.update`, or returned by an earlier `applyPatch`.
    * @param patch - The `message.patch` to apply.
-   * @returns The patched copy of the message. Throws an {@link ErrorInfo} if any operation of the patch cannot be applied, in which case none is.
+   * @returns The patched message. Throws an {@link ErrorInfo} if any operation of the patch cannot be applied, in which case none is.
    */
   static applyPatch<T extends Message>(message: T, patch: InboundMessage): T;
 }

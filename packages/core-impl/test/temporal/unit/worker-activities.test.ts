@@ -110,11 +110,12 @@ describe('temporal/worker/activities', function () {
     }
   });
 
-  describe('update, delete and append', function () {
+  describe('update, delete, append and patch', function () {
     const cases = [
       { activity: ActivityNames.updateMessage, action: 1 },
       { activity: ActivityNames.deleteMessage, action: 2 },
       { activity: ActivityNames.appendMessage, action: 5 },
+      { activity: ActivityNames.patchMessage, action: 6 },
     ] as const;
 
     for (const { activity, action } of cases) {

@@ -31,8 +31,11 @@ function decodePatch(patches: any, values: any = {}): Promise<any> {
   });
 }
 
-/** Every failure of applyPatch is an ErrorInfo with code 40000 and statusCode 400 */
-function expectRejected(message: any, patch: any, label?: string) {
+/**
+ * Every failure of applyPatch is an ErrorInfo with statusCode 400. Its code is 40013 for an operation that cannot be
+ * applied, whatever the reason (TM9e), and 40000 for a patch whose action or serial is wrong (TM9a, TM9b).
+ */
+function expectRejected(message: any, patch: any, label?: string, code = 40013) {
   let error: any;
   try {
     Message.applyPatch(message, patch);
@@ -42,7 +45,7 @@ function expectRejected(message: any, patch: any, label?: string) {
   expect(error, label ? `expected ${label} to be rejected` : 'expected applyPatch to fail').to.be.instanceOf(
     Ably.ErrorInfo,
   );
-  expect(error.code, label).to.equal(40000);
+  expect(error.code, label).to.equal(code);
   expect(error.statusCode, label).to.equal(400);
 }
 
@@ -470,10 +473,10 @@ describe('uts/rest/unit/types/message_apply_patch', function () {
 
     // TM9b
     const other = await decodePatch({ data: [{ op: 'append', data: 'y' }] }, { serial: 's2' });
-    expectRejected(message, other, 'patch for another serial');
+    expectRejected(message, other, 'patch for another serial', 40000);
 
     // TM9a
-    expectRejected(message, message, 'message that is not a patch');
+    expectRejected(message, message, 'message that is not a patch', 40000);
   });
 
   /**

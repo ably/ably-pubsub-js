@@ -565,6 +565,16 @@ export class MessageStream implements API.MessageStream {
         remediation: 'Make no writes after stream.delete(). Call stream.close() to wait for the delete to apply.',
       });
     }
+    // checked on every write, since setOptions can add a cipher after the stream is created
+    if (this.channel.channelOptions.cipher) {
+      throw new ErrorInfo({
+        message: `Unable to ${method}; the channel now has a cipher, and message streams don't support encrypted channels`,
+        code: 40000,
+        statusCode: 400,
+        remediation:
+          'Remove the cipher with channel.setOptions({ cipher: null }) before you write to the stream again.',
+      });
+    }
   }
 
   private abortedError(): ErrorInfo {

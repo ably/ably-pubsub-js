@@ -178,6 +178,19 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     client.close();
   });
 
+  it('refuses a write once setOptions adds a cipher to the channel', async function () {
+    const { client, channel, mutations } = await setup();
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+    await channel.setOptions({ cipher: { key: 'MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=' } });
+
+    expect(() => stream.append({ data: ' cat' }))
+      .to.throw()
+      .with.property('code', 40000);
+    expect(mutations().length).to.equal(0);
+    client.close();
+  });
+
   it('newMessageStream rejects when the publish returns no serial', async function () {
     const { client, channel } = await setup({ createSerial: null });
 

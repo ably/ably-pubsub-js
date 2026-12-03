@@ -3035,7 +3035,7 @@ export interface MessageStreamResult {
  *
  * An error the stream can't repair stops it. The next write throws that error, and {@link MessageStream.flush} and {@link MessageStream.close} reject with it. A failed ephemeral write is logged, and the stream doesn't report it.
  *
- * The stream sends a repair immediately, and sends it again only after a 40901, so an error on the repair itself, such as a rate limit, stops the stream. Data the SDK can't encode, such as a number, fails when the stream sends the write, so it also stops the stream, with code 40013. Message streams don't support encrypted channels. The stream doesn't check the channel's options again after it's created, so adding a `cipher` with `setOptions` while a stream is open makes its appends impossible to decrypt.
+ * The stream sends a repair immediately, and sends it again only after a 40901, so an error on the repair itself, such as a rate limit, stops the stream. Data the SDK can't encode, such as a number, fails when the stream sends the write, so it also stops the stream, with code 40013. Message streams don't support encrypted channels. If you add a `cipher` with `setOptions` while a stream is open, its next write throws an {@link ErrorInfo} with code 40000. Writes already in flight, and writes made during a repair, are sent encrypted.
  *
  * The stream assumes it is the only writer to its message. A repair replaces the message's content, so it overwrites changes made by anyone else.
  */

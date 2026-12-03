@@ -2907,7 +2907,7 @@ export interface MessagePatchDataOperation {
    */
   path?: string;
   /**
-   * The value the operation uses, which depends on `op`: for `set`, a string, binary, or any JSON value, including an object, array, number, boolean or `null`; for `append`, a string or binary; and for `remove`, none. It can be binary only for an operation without a `path`, to append to or set the whole of binary `data`. When publishing, a `set` value that is neither a string nor binary is sent as JSON text, with an `encoding` of `json`, and `patchMessage` fails with code 40000 for data that does not suit `op`. On a received patch, a JSON value stays as JSON text, with an `encoding` of `json`, so that you can parse it into the type of the field it changes.
+   * The value the operation uses, which depends on `op`: for `set`, a string, binary, or any JSON value, including an object, array, number, boolean or `null`; for `append`, a string or binary; and for `remove`, none. It can be binary only for an operation without a `path`, to append to or set the whole of binary `data`. When publishing, a `set` value that is neither a string nor binary is sent as JSON text, with an `encoding` of `json`, and `patchMessage` fails with code 40013 for data that does not suit `op`. On a received patch, a JSON value stays as JSON text, with an `encoding` of `json`, so that you can parse it into the type of the field it changes.
    */
   data?: any;
   /**

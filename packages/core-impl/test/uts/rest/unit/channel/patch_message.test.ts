@@ -190,7 +190,7 @@ describe('uts/rest/unit/channel/patch_message', function () {
         await ch.patchMessage(msg({ serial: 's1', patches: { data: [op] } }));
         expect.fail(`Expected patchMessage to throw for ${JSON.stringify(op)}`);
       } catch (error: any) {
-        expect(error.code, JSON.stringify(op)).to.equal(40000);
+        expect(error.code, JSON.stringify(op)).to.equal(40013);
         expect(error.statusCode, JSON.stringify(op)).to.equal(400);
       }
     }

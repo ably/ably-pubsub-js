@@ -17,8 +17,9 @@ import type { Properties } from '../util/utils';
 
 const endOfArrayToken = '-';
 
+// An operation of the patch that cannot be applied, whatever the reason (TM9e)
 function patchError(message: string): ErrorInfo {
-  return new ErrorInfo(message, 40000, 400);
+  return new ErrorInfo(message, 40013, 400);
 }
 
 function errInvalidPointer(path: string) {
@@ -45,10 +46,18 @@ function errUnknownOperation(op: string) {
 
 export function applyPatch<T extends Properties<Message>>(message: T, patch: Properties<Message>): T {
   if (patch.action !== 'message.patch') {
-    throw patchError(`unable to apply a ${patch.action} as a patch; only a message.patch can be applied`);
+    throw new ErrorInfo(
+      `unable to apply a ${patch.action} as a patch; only a message.patch can be applied`,
+      40000,
+      400,
+    );
   }
   if (message.serial !== patch.serial) {
-    throw patchError(`unable to apply a patch to message ${message.serial}; the patch is for message ${patch.serial}`);
+    throw new ErrorInfo(
+      `unable to apply a patch to message ${message.serial}; the patch is for message ${patch.serial}`,
+      40000,
+      400,
+    );
   }
 
   let data = message.data;
@@ -85,8 +94,8 @@ export function applyPatch<T extends Properties<Message>>(message: T, patch: Pro
       const e = err as ErrorInfo;
       throw new ErrorInfo(
         `unable to apply data patch operation ${i} (${op.op} at ${JSON.stringify(op.path ?? '')}): ${e.message}`,
-        e.code,
-        e.statusCode,
+        40013,
+        400,
       );
     }
   }

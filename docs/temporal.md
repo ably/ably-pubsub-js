@@ -265,6 +265,7 @@ The summary of `request()` does not include the `params` you pass, so their valu
 | `channel.updateMessage()`                   | `ably.channel.updateMessage`                                                       |
 | `channel.deleteMessage()`                   | `ably.channel.deleteMessage`                                                       |
 | `channel.appendMessage()`                   | `ably.channel.appendMessage`                                                       |
+| `channel.patchMessage()`                    | `ably.channel.patchMessage`                                                        |
 | `channel.getMessageVersions()`              | `ably.channel.getMessageVersions`                                                  |
 | `channel.presence.get()`                    | `ably.channel.presence.get`                                                        |
 | `channel.presence.history()`                | `ably.channel.presence.history`                                                    |
@@ -344,6 +345,8 @@ When `activityOptions` sets a `heartbeatTimeout`, each Ably activity heartbeats 
 ### Appends are not deduplicated
 
 A retried `appendMessage` appends its data again, so the message can end up with duplicated content. This happens even when the retry has the same `idempotencyKey` as the first attempt, because Ably appends the data before it detects the duplicate. The plugin therefore sends appends without a key.
+
+A `patchMessage` can append too, so the plugin sends patches without a key as well, and a retried patch is applied again.
 
 ### Retried LiveObjects operations
 
@@ -499,6 +502,7 @@ The plugin logs two warnings, both at `WARN` and only on an attempt after the fi
 The plugin warns of a retry of these calls, with the reason `operation is not idempotent`:
 
 - `appendMessage()`. See [Appends are not deduplicated](#appends-are-not-deduplicated).
+- `patchMessage()`. See [Appends are not deduplicated](#appends-are-not-deduplicated).
 - The push admin `publish()`, `createApnsBroadcast()`, `liveActivity.start()` and `liveActivity.update()`. See [Push notifications](#push-notifications).
 
 It also warns of a retry of these calls, with the reason `no message IDs or idempotencyKey`, as happens with [`idempotentPublishing: false`](#turning-off-idempotent-publishing):
@@ -559,7 +563,7 @@ Temporal serialises activity arguments and results as JSON, so binary data cross
 await channel.publish('thumbnail', new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
 ```
 
-Binary data anywhere else, such as nested inside an object in a message's `data`, in a `request()` body or in a push notification payload, throws an `ApplicationFailure` of type `AblyError` with code 40003 that names where the binary value is. Encode it as a base64 string yourself.
+Binary data anywhere else, such as nested inside an object in a message's `data`, in the operations of a `patchMessage()`, in a `request()` body or in a push notification payload, throws an `ApplicationFailure` of type `AblyError` with code 40003 that names where the binary value is. Encode it as a base64 string yourself.
 
 Results that contain messages carry binary `data` the same way, as base64 with `base64` appended to the `encoding`, and the workflow decodes it back. Binary `data` in the results of `history()`, `getMessage()`, `getMessageVersions()`, `presence.get()`, `presence.history()`, `annotations.get()` and `batchPresence()` is returned as a `Uint8Array`. Other binary values in results are returned as base64 strings:
 

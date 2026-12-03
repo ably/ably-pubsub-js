@@ -33,6 +33,7 @@ export {
   decodeEncryptedMessage,
   decodeMessages,
   decodeEncryptedMessages,
+  applyMessagePatch,
   decodePresenceMessage,
   decodePresenceMessages,
   decodeEncryptedPresenceMessage,

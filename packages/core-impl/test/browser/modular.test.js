@@ -21,6 +21,7 @@ import {
   FetchRequest,
   XHRRequest,
   MessageInteractions,
+  MessageStream,
   Annotations,
   ErrorInfo,
 } from '../../build/modular/index.mjs';
@@ -1080,6 +1081,47 @@ function registerAblyModularTests(Helper) {
           await http.time();
 
           expect(usedXHR).to.be.true;
+        });
+      });
+    });
+
+    describe('MessageStream', () => {
+      describe('BaseRealtime without MessageStream', () => {
+        /** @nospec */
+        it('refuses to open or adopt a stream', async function () {
+          const helper = this.test.helper;
+          const client = new BaseRealtime(helper.ablyClientOptions({ plugins: { WebSocketTransport, FetchRequest } }));
+
+          await helper.monitorConnectionThenCloseAndFinishAsync(async () => {
+            const channel = client.channels.get('channel');
+
+            let thrownError = null;
+            try {
+              await channel.newMessageStream({ data: 'The' });
+            } catch (error) {
+              thrownError = error;
+            }
+            expect(thrownError?.message).to.equal('MessageStream plugin not provided');
+            expect(() => channel.adoptMessageStream({ serial: 'serial', data: 'The' })).to.throw(
+              'MessageStream plugin not provided',
+            );
+          }, client);
+        });
+      });
+
+      describe('BaseRealtime with MessageStream', () => {
+        /** @nospec */
+        it('provides adoptMessageStream', async function () {
+          const helper = this.test.helper;
+          const client = new BaseRealtime(
+            helper.ablyClientOptions({ plugins: { WebSocketTransport, FetchRequest, MessageStream } }),
+          );
+
+          await helper.monitorConnectionThenCloseAndFinishAsync(async () => {
+            const stream = client.channels.get('channel').adoptMessageStream({ serial: 'serial', data: 'The' });
+            expect(stream.serial).to.equal('serial');
+            stream.abort();
+          }, client);
         });
       });
     });

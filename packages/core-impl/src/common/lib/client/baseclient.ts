@@ -18,6 +18,7 @@ import { throwMissingPluginError } from '../util/utils';
 import { MsgPack } from 'common/types/msgpack';
 import { HTTPRequestImplementations } from 'platform/web/lib/http/http';
 import { FilteredSubscriptions } from './filteredsubscriptions';
+import type MessageStream from '../../../plugins/messagestream';
 import type { LocalDevice } from 'plugins/push/pushactivation';
 import type { IPlatformPushConfig } from 'common/types/IPlatformConfig';
 import EventEmitter from '../util/eventemitter';
@@ -52,6 +53,7 @@ class BaseClient {
   // Extra HTTP request implementations available to this client, in addition to those in web’s Http.bundledRequestImplementations
   readonly _additionalHTTPRequestImplementations: HTTPRequestImplementations | null;
   private readonly __FilteredSubscriptions: typeof FilteredSubscriptions | null;
+  private readonly __MessageStream: typeof MessageStream | null;
   readonly _Annotations: AnnotationsPlugin | null;
   readonly _liveObjectsPlugin: typeof LiveObjectsPlugin | null;
   readonly logger: Logger;
@@ -139,6 +141,7 @@ class BaseClient {
     this._http = options.plugins?.Http ? new options.plugins.Http(this) : null;
     this._Crypto = options.plugins?.Crypto ?? null;
     this.__FilteredSubscriptions = options.plugins?.MessageInteractions ?? null;
+    this.__MessageStream = options.plugins?.MessageStream ?? null;
     this._Annotations = options.plugins?.Annotations ?? null;
     this._liveObjectsPlugin = options.plugins?.LiveObjects ?? null;
   }
@@ -155,6 +158,13 @@ class BaseClient {
       throwMissingPluginError('MessageInteractions');
     }
     return this.__FilteredSubscriptions;
+  }
+
+  get _MessageStream(): typeof MessageStream {
+    if (!this.__MessageStream) {
+      throwMissingPluginError('MessageStream');
+    }
+    return this.__MessageStream;
   }
 
   get channels() {

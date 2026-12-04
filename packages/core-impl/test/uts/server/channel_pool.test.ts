@@ -530,6 +530,126 @@ describe('uts/server/channel_pool', function () {
     });
   });
 
+  describe('message streams', function () {
+    const APPEND = 5;
+
+    function mutationsOn(harness: Harness, channel: string): Sent[] {
+      return harness.sent.filter(
+        (s) => s.msg.action === MESSAGE && s.msg.channel === channel && s.msg.messages[0].action !== 0,
+      );
+    }
+
+    it('opens a stream through the client the channel resolves to, and writes every append through it', async function () {
+      const harness = setup({ size: 2 });
+      await harness.pool.open();
+      const channel = harness.pool.get('chat');
+
+      const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+      stream.append({ data: ' cat' });
+      stream.append({ data: ' sat' });
+      await stream.close();
+
+      const [bound] = harness.clientsFor('chat');
+      expect(harness.clientsFor('chat')).to.deep.equal([bound, bound, bound]);
+      expect(mutationsOn(harness, 'chat').map((s) => s.msg.messages[0].version.sequence)).to.deep.equal([1, 2]);
+      // a pool channel publishes without attaching
+      expect(harness.sent.filter((s) => s.msg.action === ATTACH)).to.deep.equal([]);
+    });
+
+    it('adopts a message, and carries on from its sequence through the client the channel resolves to', async function () {
+      const harness = setup({ size: 2 });
+      await harness.pool.open();
+      const channel = harness.pool.get('chat');
+
+      const stream = await channel.adoptMessageStream({ serial: 'msg-1', data: 'The cat', version: { sequence: 3 } });
+      stream.append({ data: ' sat' });
+      await stream.close();
+
+      const [append] = mutationsOn(harness, 'chat');
+      expect(append.msg.messages[0].action).to.equal(APPEND);
+      expect(append.msg.messages[0].serial).to.equal('msg-1');
+      expect(append.msg.messages[0].version.sequence).to.equal(4);
+    });
+
+    it('rejects a stream before open with 40000', async function () {
+      const { pool } = setup({ size: 1 });
+
+      const created = await expectRejection(pool.get('chat').newMessageStream({ data: 'The' }));
+      const adopted = await expectRejection(pool.get('chat').adoptMessageStream({ serial: 'msg-1' }));
+
+      expect(created.code).to.equal(40000);
+      expect(adopted.code).to.equal(40000);
+    });
+
+    it('keeps the channel object on its client after the handle is released, until the stream finishes', async function () {
+      const { pool, clients } = setup({ size: 1 });
+      await pool.open();
+      const channel = pool.get('chat');
+      const stream = await channel.newMessageStream({ data: 'The' });
+
+      channel.release();
+      expect(clients[0].channels.all).to.have.property('chat');
+      stream.append({ data: ' cat' });
+      await stream.close();
+      await flushAsync();
+
+      expect(clients[0].channels.all).to.not.have.property('chat');
+    });
+
+    it('lets the pool forget the channel once the stream is aborted', async function () {
+      const { pool, clients } = setup({ size: 1 });
+      await pool.open();
+      const channel = pool.get('chat');
+      const stream = await channel.newMessageStream({ data: 'The' });
+      channel.release();
+
+      stream.abort();
+      await flushAsync();
+
+      expect(clients[0].channels.all).to.not.have.property('chat');
+    });
+
+    it('keeps writing through its own client after another call moves the channel', async function () {
+      const harness = setup({ size: 2 });
+      await harness.pool.open();
+      const channel = harness.pool.get('chat');
+      const stream = await channel.newMessageStream({ data: 'The' });
+      const [bound] = harness.clientsFor('chat');
+      const other = 1 - bound;
+
+      harness.refuse.add(bound);
+      harness.connections.get(bound)!.simulate_disconnect();
+      await pollUntil(() => harness.clients[bound].connection.state === 'disconnected');
+      // queued on the stream's client while it is disconnected
+      stream.append({ data: ' cat' });
+      await channel.publish('e', 'moved');
+      expect(harness.clients[bound].channels.all).to.not.have.property('chat');
+
+      harness.refuse.delete(bound);
+      harness.clients[bound].connection.connect();
+      await stream.close();
+
+      expect(harness.clientsFor('chat')).to.deep.equal([bound, other, bound]);
+      expect(mutationsOn(harness, 'chat')[0].msg.messages[0].version.sequence).to.equal(1);
+    });
+
+    it('does not wait for an open stream on close, and the stream stops with 80017', async function () {
+      const harness = setup({ size: 1 });
+      await harness.pool.open();
+      const stream = await harness.pool.get('chat').newMessageStream({ data: 'The' });
+      harness.holdAcks = true;
+      stream.append({ data: ' cat' });
+      const closing = stream.close();
+      await flushAsync();
+
+      await harness.pool.close();
+
+      expect(harness.clients[0].connection.state).to.equal('closed');
+      const err = await expectRejection(closing);
+      expect(err.code).to.equal(80017);
+    });
+  });
+
   describe('close', function () {
     it('rejects operations before open with 40000', async function () {
       const { pool } = setup({ size: 1 });

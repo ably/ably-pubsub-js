@@ -16,6 +16,8 @@ import BaseRealtime from './baserealtime';
 import { ChannelOptions } from '../../types/channel';
 import { normaliseChannelOptions } from '../util/defaults';
 import { PaginatedResult } from './paginatedresource';
+import type MessageStream from '../../../plugins/messagestream';
+import type { SequencedOperation } from '../../../plugins/messagestream';
 import type { PushChannel } from 'plugins/push';
 import type { WirePresenceMessage } from '../types/presencemessage';
 import type { RealtimeObject, WireObjectMessage } from 'plugins/liveobjects';
@@ -1194,10 +1196,76 @@ class RealtimeChannel extends EventEmitter {
     return this.sendUpdate(message, 'message.append', operation, params);
   }
 
-  private async sendUpdate(
+  async newMessageStream(message: API.Message): Promise<MessageStream> {
+    Logger.logAction(this.logger, Logger.LOG_MICRO, 'RealtimeChannel.newMessageStream()', 'channel = ' + this.name);
+    // checked before the publish, so a stream that can't open leaves no message behind
+    const Stream = this.messageStreamClass();
+    // read before the publish, as the publish copies its fields when it's called
+    const content = { name: message.name, data: message.data, extras: message.extras };
+    const { serials } = await this.publish(message);
+    const serial = serials[0];
+    if (!serial) {
+      throw new ErrorInfo({
+        message: 'Unable to open stream; the server discarded the message under a conflation rule, so it has no serial',
+        code: 40000,
+        statusCode: 400,
+        remediation:
+          'Remove conflation from the channel rule that matches this channel in your app settings, or open the stream on a channel without conflation.',
+      });
+    }
+    // a message starts at sequence 0 when it's created
+    return new Stream(this, serial, content, 0);
+  }
+
+  adoptMessageStream(message: API.Message): MessageStream {
+    Logger.logAction(this.logger, Logger.LOG_MICRO, 'RealtimeChannel.adoptMessageStream()', 'channel = ' + this.name);
+    const Stream = this.messageStreamClass();
+    const serial = message?.serial;
+    // the server leaves version.sequence out while the stored sequence is 0
+    const sequence = message?.version?.sequence ?? 0;
+    if (!serial || typeof serial !== 'string') {
+      throw new ErrorInfo({
+        message: 'Unable to adopt stream; the message lacks a serial',
+        code: 40003,
+        statusCode: 400,
+        remediation:
+          "Pass a Message read from channel.getMessage() or history, or a MessageStream's stream.message, which carries .serial.",
+      });
+    }
+    if (!Number.isSafeInteger(sequence) || sequence < 0) {
+      throw new ErrorInfo({
+        message: 'Unable to adopt stream; version.sequence must be a non-negative integer, was: ' + sequence,
+        code: 40003,
+        statusCode: 400,
+        remediation:
+          "Pass the message's version.sequence as read from channel.getMessage(), history or stream.message. A message with no version.sequence is at sequence 0.",
+      });
+    }
+    return new Stream(this, serial, { name: message.name, data: message.data, extras: message.extras }, sequence);
+  }
+
+  /**
+   * The MessageStream class from the client's plugins. A stream on an encrypted channel is refused:
+   * each append is encrypted on its own, so the message realtime joins them into can't be decrypted,
+   * and encryption can send a write with data after a later write without data.
+   */
+  private messageStreamClass(): typeof MessageStream {
+    if (this.channelOptions.cipher) {
+      throw new ErrorInfo({
+        message: 'Unable to open a message stream on an encrypted channel',
+        code: 40000,
+        statusCode: 400,
+        remediation: 'Open the stream on a channel whose ChannelOptions have no cipher.',
+      });
+    }
+    return this.client._MessageStream;
+  }
+
+  /* Used by MessageStream, which numbers each write with operation.sequence */
+  async sendUpdate(
     message: Message,
     action: 'message.update' | 'message.delete' | 'message.append',
-    operation?: API.MessageOperation,
+    operation?: SequencedOperation,
     params?: Record<string, any>,
   ): Promise<API.UpdateDeleteResult> {
     if (!message.serial) {

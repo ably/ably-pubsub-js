@@ -240,6 +240,35 @@ export class TemporalAblyHttpChannel {
   }
 
   /**
+   * Patches an existing message: atomically sets, appends to or removes values inside its JSON `data`, and sets or
+   * removes its headers. Runs as a Temporal activity.
+   *
+   * The patch is published without an idempotency key, because a patch can append, and Ably applies a retried append
+   * again even when the retry has the same key. A retried activity applies the patch again.
+   *
+   * The operations in `patches.data` cannot carry binary data, because it would not survive the activity boundary.
+   * Encode a binary value as a base64 string yourself.
+   *
+   * @param message - A message with a populated `serial`, and the `patches` to apply.
+   * @param operation - Metadata about the patch operation.
+   * @param options - Optional parameters sent as part of the query string.
+   * @returns A promise which is fulfilled with the serial of the new version of the message.
+   */
+  async patchMessage(
+    message: Ably.Message,
+    operation?: Ably.MessageOperation,
+    options?: Ably.PublishOptions,
+  ): Promise<Ably.UpdateDeleteResult> {
+    requireObject('patchMessage', 'message', message, MESSAGE_REMEDIATION);
+    return this.invoker.invoke(ActivityNames.patchMessage, `patchMessage ${this.name}`, {
+      channel: this.name,
+      message: encodeBinaryData(message),
+      operation,
+      options,
+    });
+  }
+
+  /**
    * Retrieves every version of a message, ordered by version. Runs as a Temporal activity.
    *
    * @param serialOrMessage - The `serial` of the message, or a message with a populated `serial`.

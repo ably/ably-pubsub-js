@@ -30,6 +30,7 @@ export const ActivityNames = {
   updateMessage: 'ably.channel.updateMessage',
   deleteMessage: 'ably.channel.deleteMessage',
   appendMessage: 'ably.channel.appendMessage',
+  patchMessage: 'ably.channel.patchMessage',
   getMessageVersions: 'ably.channel.getMessageVersions',
   presenceGet: 'ably.channel.presence.get',
   presenceHistory: 'ably.channel.presence.history',
@@ -164,6 +165,7 @@ export interface AblyActivities {
   [ActivityNames.updateMessage](input: MessageOperationInput): Promise<Ably.UpdateDeleteResult>;
   [ActivityNames.deleteMessage](input: MessageOperationInput): Promise<Ably.UpdateDeleteResult>;
   [ActivityNames.appendMessage](input: MessageOperationInput): Promise<Ably.UpdateDeleteResult>;
+  [ActivityNames.patchMessage](input: MessageOperationInput): Promise<Ably.UpdateDeleteResult>;
   [ActivityNames.getMessageVersions](input: GetMessageVersionsInput): Promise<WirePage<Ably.Message>>;
   [ActivityNames.presenceGet](input: PaginatedInput<Ably.HttpPresenceParams>): Promise<WirePage<Ably.PresenceMessage>>;
   [ActivityNames.presenceHistory](

@@ -615,6 +615,14 @@ class PooledPublisherChannel implements RealtimePublisherChannel {
     return this.run((channel) => channel.appendMessage(message, operation, options));
   }
 
+  patchMessage(
+    message: Ably.Message,
+    operation?: Ably.MessageOperation,
+    options?: Ably.PublishOptions,
+  ): Promise<Ably.UpdateDeleteResult> {
+    return this.run((channel) => channel.patchMessage(message, operation, options));
+  }
+
   getMessage(serialOrMessage: string | Ably.Message): Promise<Ably.Message> {
     return this.run((channel) => channel.getMessage(serialOrMessage));
   }

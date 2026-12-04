@@ -4,7 +4,7 @@ import EventEmitter from '../util/eventemitter';
 import * as Utils from '../util/utils';
 import Logger from '../util/logger';
 import { EncodingDecodingContext, populateFieldsFromParent } from '../types/basemessage';
-import Message, { getMessagesSize, encodeArray as encodeMessagesArray } from '../types/message';
+import Message, { getMessagesSize, encodeArray as encodeMessagesArray, checkPatchable } from '../types/message';
 import ChannelStateChange from './channelstatechange';
 import ErrorInfo, { PartialErrorInfo } from '../types/errorinfo';
 import * as API from '@ably/pubsub-core/api';
@@ -1194,9 +1194,19 @@ class RealtimeChannel extends EventEmitter {
     return this.sendUpdate(message, 'message.append', operation, params);
   }
 
+  async patchMessage(
+    message: Message,
+    operation?: API.MessageOperation,
+    params?: Record<string, any>,
+  ): Promise<API.UpdateDeleteResult> {
+    Logger.logAction(this.logger, Logger.LOG_MICRO, 'RealtimeChannel.patchMessage()', 'channel = ' + this.name);
+    checkPatchable(this.channelOptions);
+    return this.sendUpdate(message, 'message.patch', operation, params);
+  }
+
   private async sendUpdate(
     message: Message,
-    action: 'message.update' | 'message.delete' | 'message.append',
+    action: 'message.update' | 'message.delete' | 'message.append' | 'message.patch',
     operation?: API.MessageOperation,
     params?: Record<string, any>,
   ): Promise<API.UpdateDeleteResult> {

@@ -1,9 +1,11 @@
 import Logger from '../util/logger';
+import Platform from 'common/platform';
 import {
   BaseMessage,
   encode,
   decode,
   wireToJSON,
+  encodeDataForWire,
   normalizeCipherOptions,
   EncodingDecodingContext,
   strMsg,
@@ -16,7 +18,7 @@ import type { ChannelOptions } from '../../types/channel';
 import type { Properties } from '../util/utils';
 import type HttpChannel from '../client/httpchannel';
 import type RealtimeChannel from '../client/realtimechannel';
-import type ErrorInfo from './errorinfo';
+import ErrorInfo from './errorinfo';
 type Channel = HttpChannel | RealtimeChannel;
 
 const actions: API.MessageAction[] = [
@@ -26,6 +28,7 @@ const actions: API.MessageAction[] = [
   'meta',
   'message.summary',
   'message.append',
+  'message.patch',
 ];
 
 export function stringifyAction(action: number | undefined): API.MessageAction {
@@ -98,6 +101,133 @@ export async function encodeArray(messages: Array<Message>, options: ChannelOpti
 
 export const serialize = Utils.encodeBody;
 
+// Fails an operation that cannot be sent, whatever the reason (MPD3b)
+function invalidPatchOperation(index: number, reason: string): ErrorInfo {
+  return new ErrorInfo(`unable to send patch data operation ${index}: ${reason}`, 40013, 400);
+}
+
+// Returns a set operation's value as JSON text
+function toJSONText(index: number, value: unknown): string {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch (e) {
+    throw new ErrorInfo(
+      `unable to send patch data operation ${index}: its data cannot be sent as JSON: ${e}`,
+      40013,
+      400,
+    );
+  }
+  if (text === undefined) {
+    throw new ErrorInfo(
+      `unable to send patch data operation ${index}: its data, of type ${typeof value}, cannot be sent as JSON`,
+      40013,
+      400,
+    );
+  }
+  return text;
+}
+
+// Returns a data operation in the form it is sent in, failing, so that the
+// patch is not sent, for an operation that cannot be sent: a set's value is a
+// string or binary, sent as it is, or any other JSON value, sent as JSON text
+// with `encoding: json`; an append's value is a string or binary with no
+// encoding; and a remove has no value. Only an operation without a path can
+// have a binary value, which is encoded for the wire format as message data is
+// (see WireMessage.toJSON). The only encoding is json.
+function encodePatchDataOperation(op: API.MessagePatchDataOperation, index: number): API.MessagePatchDataOperation {
+  if (op.encoding && op.encoding !== 'json') {
+    throw invalidPatchOperation(index, `its encoding is ${JSON.stringify(op.encoding)}; it must be absent or json`);
+  }
+  const binary = Platform.BufferUtils.isBuffer(op.data);
+  if (binary && (op.path || op.encoding)) {
+    throw invalidPatchOperation(
+      index,
+      'its data is binary, which only an operation without a path or encoding can have; use a string or a JSON value',
+    );
+  }
+  switch (op.op) {
+    case 'set':
+      if (op.data === undefined) {
+        throw invalidPatchOperation(index, 'a set operation requires data');
+      }
+      if (typeof op.data === 'string' || binary) {
+        return op;
+      }
+      return { ...op, data: toJSONText(index, op.data), encoding: 'json' };
+    case 'append':
+      if ((typeof op.data !== 'string' && !binary) || op.encoding) {
+        throw invalidPatchOperation(
+          index,
+          'an append operation requires data that is a string or binary, with no encoding',
+        );
+      }
+      return op;
+    case 'remove': {
+      if (op.data != null || op.encoding) {
+        throw invalidPatchOperation(index, 'a remove operation has no data or encoding');
+      }
+      const { data: _data, encoding: _encoding, ...rest } = op;
+      return rest;
+    }
+    default:
+      throw invalidPatchOperation(index, `unknown operation ${JSON.stringify(op.op)}; use set, append or remove`);
+  }
+}
+
+/** Fails if the channel has a cipher, as patches cannot be encrypted (RSL15h, RTL32g) */
+export function checkPatchable(channelOptions: ChannelOptions): void {
+  if (channelOptions?.cipher) {
+    throw new ErrorInfo(
+      'Unable to patch a message on a channel with encryption enabled; patches cannot be encrypted. Use updateMessage instead.',
+      40000,
+      400,
+    );
+  }
+}
+
+// Encodes an operation's binary value for the wire format, as binary message
+// data is: MessagePack binary, or Base64 with `encoding: base64` on JSON
+function patchDataOpToWire(op: API.MessagePatchDataOperation, format: Utils.Format): API.MessagePatchDataOperation {
+  if (!Platform.BufferUtils.isBuffer(op.data)) {
+    return op;
+  }
+  const { data, encoding } = encodeDataForWire(op.data, op.encoding, format);
+  const { encoding: _encoding, ...rest } = op;
+  return encoding ? { ...rest, data, encoding } : { ...rest, data };
+}
+
+// Returns a received data operation with its value left as received, other
+// than binary: Base64 is decoded, as it is for message data, and base64
+// removed from the end of the encoding. JSON text is not decoded, so that it
+// stays as text, nor is any other encoding inverted.
+function decodePatchDataOperation(op: API.MessagePatchDataOperation): API.MessagePatchDataOperation {
+  if (typeof op.data !== 'string' || !op.encoding) {
+    return op;
+  }
+  const xforms = op.encoding.split('/');
+  if (xforms[xforms.length - 1] !== 'base64') {
+    return op;
+  }
+  let data: unknown;
+  try {
+    data = Platform.BufferUtils.base64Decode(op.data);
+  } catch {
+    // left as received, so the message is still decoded
+    return op;
+  }
+  const { encoding: _encoding, ...rest } = op;
+  const encoding = xforms.slice(0, -1).join('/');
+  return encoding ? { ...rest, data, encoding } : { ...rest, data };
+}
+
+function encodePatches(patches: API.MessagePatches): API.MessagePatches {
+  if (!patches.data) {
+    return patches;
+  }
+  return { ...patches, data: patches.data.map(encodePatchDataOperation) };
+}
+
 /* This should be called on encode()d (and encrypt()d) Messages (as it
  * assumes the data is a string or buffer) */
 export function getMessagesSize(messages: WireMessage[]): number {
@@ -117,6 +247,7 @@ class Message extends BaseMessage {
   serial?: string;
   version?: API.MessageVersion;
   annotations?: API.MessageAnnotations;
+  patches?: API.MessagePatches;
 
   expandFields() {
     // TM2s
@@ -166,6 +297,7 @@ class Message extends BaseMessage {
   async encode(options: ChannelOptions): Promise<WireMessage> {
     const res = Object.assign(new WireMessage(), this, {
       action: actions.indexOf(this.action || 'message.create'),
+      ...(this.patches && { patches: encodePatches(this.patches) }),
     });
     return encode(res, options);
   }
@@ -190,10 +322,17 @@ export class WireMessage extends BaseMessage {
   serial?: string;
   version?: API.MessageVersion;
   annotations?: API.MessageAnnotations;
+  patches?: API.MessagePatches;
 
   // Overload toJSON() to intercept JSON.stringify()
   toJSON(...args: any[]) {
-    return wireToJSON.call(this, ...args);
+    const result = wireToJSON.call(this, ...args);
+    if (this.patches?.data) {
+      // binary operation values are encoded as binary message data is; see wireToJSON
+      const format = args.length > 0 ? Utils.Format.json : Utils.Format.msgpack;
+      result.patches = { ...this.patches, data: this.patches.data.map((op) => patchDataOpToWire(op, format)) };
+    }
+    return result;
   }
 
   static fromValues(values: Properties<WireMessage>): WireMessage {
@@ -213,6 +352,9 @@ export class WireMessage extends BaseMessage {
       ...this,
       action: stringifyAction(this.action),
     });
+    if (res.patches?.data) {
+      res.patches = { ...res.patches, data: res.patches.data.map(decodePatchDataOperation) };
+    }
     let err: ErrorInfo | undefined;
     try {
       await decode(res, inputContext);

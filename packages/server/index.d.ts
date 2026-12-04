@@ -201,6 +201,8 @@ export interface RealtimePublisherChannel {
   deleteMessage(message: Message, operation?: MessageOperation, options?: PublishOptions): Promise<UpdateDeleteResult>;
   /** Appends to a message, as `RealtimeChannel.appendMessage` does. */
   appendMessage(message: Message, operation?: MessageOperation, options?: PublishOptions): Promise<UpdateDeleteResult>;
+  /** Patches a message, as `RealtimeChannel.patchMessage` does. */
+  patchMessage(message: Message, operation?: MessageOperation, options?: PublishOptions): Promise<UpdateDeleteResult>;
 
   /**
    * Retrieves the latest version of a message by its serial, as `RealtimeChannel.getMessage` does.

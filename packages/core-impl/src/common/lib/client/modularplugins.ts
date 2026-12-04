@@ -7,7 +7,7 @@ import HttpAnnotations from './httpannotations';
 import XHRRequest from 'platform/web/lib/http/request/xhrrequest';
 import fetchRequest from 'platform/web/lib/http/request/fetchrequest';
 import { FilteredSubscriptions } from './filteredsubscriptions';
-import type MessageStream from './messagestream';
+import type MessageStream from '../../../plugins/messagestream';
 import PresenceMessage, { WirePresenceMessage } from '../types/presencemessage';
 import Annotation, { WireAnnotation } from '../types/annotation';
 import { TransportCtor } from '../transport/transport';

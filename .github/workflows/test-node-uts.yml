@@ -42,6 +42,11 @@ jobs:
         env:
           CI: true
           UTS_SIDE: ${{ matrix.side }}
+      - name: Run MessageStream unit tests
+        run: npm run test:messagestream
+        env:
+          CI: true
+          UTS_SIDE: ${{ matrix.side }}
       - name: Run UTS integration tests
         run: npm run test:uts:integration
         env:

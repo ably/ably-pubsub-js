@@ -8,8 +8,8 @@
  */
 
 import { expect } from 'chai';
-import { MockWebSocket } from '../../../mock_websocket';
-import { MockHttpClient } from '../../../mock_http';
+import { MockWebSocket } from '../uts/mock_websocket';
+import { MockHttpClient } from '../uts/mock_http';
 import {
   Ably,
   installMockWebSocket,
@@ -18,7 +18,7 @@ import {
   trackClient,
   flushAsync,
   pollUntil,
-} from '../../../helpers';
+} from '../uts/helpers';
 
 const MESSAGE_SERIAL = 'msg-serial-1';
 
@@ -37,7 +37,7 @@ function sequenceError(stored: number) {
   };
 }
 
-describe('uts/realtime/unit/channels/message_stream', function () {
+describe('messagestream/message_stream', function () {
   afterEach(function () {
     restoreAll();
   });
@@ -119,7 +119,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     ack(mutations()[0]);
     ack(mutations()[1]);
 
-    expect(await closing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    await closing;
     expect(attaches.length).to.equal(0);
     expect(channel.state).to.equal('initialized');
     client.close();
@@ -219,9 +219,8 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     expect(wire.map((m) => m.version.sequence)).to.deep.equal([1, 2, 3]);
 
     let closed = false;
-    const closing = stream.close().then((result: any) => {
+    const closing = stream.close().then(() => {
       closed = true;
-      return result;
     });
     ack(mutations()[0]);
     ack(mutations()[1]);
@@ -229,7 +228,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     expect(closed).to.equal(false);
 
     ack(mutations()[2]);
-    expect(await closing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    await closing;
     client.close();
   });
 
@@ -289,7 +288,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
     const closing = stream.close();
     ack(mutations()[4]);
-    expect(await closing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    await closing;
     client.close();
   });
 
@@ -348,7 +347,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
     const closing = stream.close();
     ack(mutations()[2]);
-    expect(await closing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    await closing;
     client.close();
   });
 
@@ -430,7 +429,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
     const closing = stream.close();
     ack(mutations()[3]);
-    expect(await closing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    await closing;
     client.close();
   });
 
@@ -511,7 +510,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
     const closing = stream.close();
     ack(mutations()[4]);
-    expect(await closing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    await closing;
     client.close();
   });
 
@@ -617,7 +616,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
     ack(mutations()[0]);
     // resolves once the writes made before the flush have applied
-    expect(await flushing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    await flushing;
 
     stream.append({ data: ' down' });
     await waitForMutations(3);
@@ -770,7 +769,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
 
     const closing = stream.close();
     ack(mutations()[2]);
-    expect(await closing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    await closing;
     client.close();
   });
 
@@ -814,9 +813,8 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     // a number can't be encoded, so this write fails before it is sent
     stream.append({ data: 42 as any, extras: { ephemeral: true } });
     let flushed = false;
-    const flushing = stream.flush().then((result: any) => {
+    const flushing = stream.flush().then(() => {
       flushed = true;
-      return result;
     });
     await waitForMutations(1);
     await flushAsync();
@@ -825,7 +823,7 @@ describe('uts/realtime/unit/channels/message_stream', function () {
     expect(flushed).to.equal(false);
 
     ack(mutations()[0]);
-    expect(await flushing).to.deep.equal({ serial: MESSAGE_SERIAL });
+    await flushing;
     expect(stream.message.data).to.equal('The cat');
     expect(stream.message.version).to.deep.equal({ sequence: 1 });
     client.close();

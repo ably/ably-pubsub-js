@@ -1,10 +1,10 @@
 import * as API from '@ably/pubsub-core/api';
-import ErrorInfo from '../types/errorinfo';
-import Message from '../types/message';
-import Logger from '../util/logger';
-import { isNil } from '../util/utils';
-import Platform from '../../platform';
-import type RealtimeChannel from './realtimechannel';
+import ErrorInfo from '../../common/lib/types/errorinfo';
+import Message from '../../common/lib/types/message';
+import Logger from '../../common/lib/util/logger';
+import { isNil } from '../../common/lib/util/utils';
+import Platform from '../../common/platform';
+import type RealtimeChannel from '../../common/lib/client/realtimechannel';
 
 type MutationAction = 'message.update' | 'message.delete' | 'message.append';
 
@@ -40,7 +40,7 @@ interface Sent {
 
 interface Waiter {
   index: number;
-  resolve: (result: API.MessageStreamResult) => void;
+  resolve: () => void;
   reject: (err: ErrorInfo) => void;
 }
 
@@ -126,7 +126,7 @@ export class MessageStream implements API.MessageStream {
   private lastOperation?: API.MessageOperation;
   /** Set once the stream deletes its message, so a repair is sent as a delete and the stream refuses more writes. */
   private deletion?: Write;
-  private closing?: Promise<API.MessageStreamResult>;
+  private closing?: Promise<void>;
   private aborted = false;
   /** The error a repair couldn't fix, which stops the stream. */
   private error?: ErrorInfo;
@@ -203,7 +203,7 @@ export class MessageStream implements API.MessageStream {
     }
   }
 
-  async flush(): Promise<API.MessageStreamResult> {
+  async flush(): Promise<void> {
     if (this.error) {
       throw this.error;
     }
@@ -214,7 +214,7 @@ export class MessageStream implements API.MessageStream {
   }
 
   // not async, so that a second call returns the first call's promise
-  close(message?: API.Message, operation?: API.MessageOperation): Promise<API.MessageStreamResult> {
+  close(message?: API.Message, operation?: API.MessageOperation): Promise<void> {
     if (!this.closing) {
       let refused: unknown;
       try {
@@ -481,13 +481,13 @@ export class MessageStream implements API.MessageStream {
     const ready = this.waiters.filter((w) => w.index <= index);
     this.waiters = this.waiters.filter((w) => w.index > index);
     for (const waiter of ready) {
-      waiter.resolve({ serial: this.serial });
+      waiter.resolve();
     }
   }
 
-  private awaitConfirmed(index: number): Promise<API.MessageStreamResult> {
+  private awaitConfirmed(index: number): Promise<void> {
     if (this.confirmed >= index) {
-      return Promise.resolve({ serial: this.serial });
+      return Promise.resolve();
     }
     return new Promise((resolve, reject) => {
       this.waiters.push({ index, resolve, reject });

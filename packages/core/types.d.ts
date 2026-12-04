@@ -3137,16 +3137,6 @@ export interface UpdateDeleteResult {
 }
 
 /**
- * Contains the result of {@link MessageStream.flush} or {@link MessageStream.close}.
- */
-export interface MessageStreamResult {
-  /**
-   * The serial of the message the stream writes to.
-   */
-  serial: string;
-}
-
-/**
  * Writes a series of appends, updates and a delete to one message, such as a response streamed token by token. Get one from {@link RealtimeChannel.newMessageStream} or {@link RealtimeChannel.adoptMessageStream}.
  *
  * Writes are sent as soon as you make them, and the methods that write return without waiting for the server. The stream numbers each write that isn't ephemeral with a sequence number, so the server applies the writes in order and never applies one twice. The stream keeps the content of the message in memory. If a write fails, the stream repairs the message by publishing that content as one update, or as one delete once the stream has deleted its message, and then sends the writes you made while the repair was in flight.
@@ -3217,7 +3207,7 @@ export interface MessageStream {
   /**
    * Waits until the server has applied every write made before this call, repairing the message first if a write failed. The stream stays open. It also waits for the outcome of an ephemeral write. Realtime doesn't store ephemeral writes, and the stream only logs a failed one, so `flush` doesn't guarantee they were delivered.
    *
-   * @returns A promise which resolves with a {@link MessageStreamResult} once every write made before the call has applied. Upon failure, the promise is rejected with the {@link ErrorInfo} the stream could not repair, or with code 40000 once {@link MessageStream.abort} is called.
+   * @returns A promise which resolves once every write made before the call has applied. Upon failure, the promise is rejected with the {@link ErrorInfo} the stream could not repair, or with code 40000 once {@link MessageStream.abort} is called.
    * @example
    * ```ts
    * stream.append({ data: 'Calling the weather tool…' });
@@ -3226,7 +3216,7 @@ export interface MessageStream {
    * stream.append({ data: ' It is sunny.' });
    * ```
    */
-  flush(): Promise<MessageStreamResult>;
+  flush(): Promise<void>;
   /**
    * Ends the stream. If you pass a message, the stream appends it first. Then it waits until the server has applied every write, as {@link MessageStream.flush} does. After this, the stream accepts no more writes. Calling `close` again returns the same promise as the first call, and ignores its arguments.
    *
@@ -3234,13 +3224,13 @@ export interface MessageStream {
    *
    * @param message - An optional {@link Message} to append as the last write, such as one that sets `extras.headers` to mark the end.
    * @param operation - An optional {@link MessageOperation} object containing metadata about that append.
-   * @returns A promise which resolves with a {@link MessageStreamResult} once every write has applied. Upon failure, the promise is rejected with the {@link ErrorInfo} the stream could not repair, or with code 40000 once {@link MessageStream.abort} is called.
+   * @returns A promise which resolves once every write has applied. Upon failure, the promise is rejected with the {@link ErrorInfo} the stream could not repair, or with code 40000 once {@link MessageStream.abort} is called.
    * @example
    * ```ts
-   * const { serial } = await stream.close({ extras: { headers: { status: 'done' } } });
+   * await stream.close({ extras: { headers: { status: 'done' } } });
    * ```
    */
-  close(message?: Message, operation?: MessageOperation): Promise<MessageStreamResult>;
+  close(message?: Message, operation?: MessageOperation): Promise<void>;
   /**
    * Ends the stream without waiting for the server. Writes already sent may still apply, but the stream ignores their outcomes and makes no repairs. Pending {@link MessageStream.flush} and {@link MessageStream.close} promises reject. After this, the stream accepts no more writes. Calling `abort` again does nothing.
    *

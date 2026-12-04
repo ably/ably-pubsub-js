@@ -18,7 +18,7 @@ import { throwMissingPluginError } from '../util/utils';
 import { MsgPack } from 'common/types/msgpack';
 import { HTTPRequestImplementations } from 'platform/web/lib/http/http';
 import { FilteredSubscriptions } from './filteredsubscriptions';
-import type MessageStream from './messagestream';
+import type MessageStream from '../../../plugins/messagestream';
 import type { LocalDevice } from 'plugins/push/pushactivation';
 import type { IPlatformPushConfig } from 'common/types/IPlatformConfig';
 import EventEmitter from '../util/eventemitter';

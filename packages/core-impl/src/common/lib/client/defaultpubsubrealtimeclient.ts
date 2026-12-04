@@ -17,7 +17,7 @@ import PresenceMessage, { WirePresenceMessage } from '../types/presencemessage';
 import RealtimeAnnotations from './realtimeannotations';
 import HttpAnnotations from './httpannotations';
 import Annotation, { WireAnnotation } from '../types/annotation';
-import MessageStream from './messagestream';
+import MessageStream from '../../../plugins/messagestream';
 import { HttpRequester } from 'common/types/http';
 import Defaults from '../util/defaults';
 import Logger from '../util/logger';

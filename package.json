@@ -110,6 +110,7 @@
     "test:package": "grunt test:package",
     "test:uts": "npm run build:node && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --require tsx/cjs 'packages/core-impl/test/uts/**/*.test.ts'",
     "test:uts:unit": "npm run build:node && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs --ignore 'packages/core-impl/test/uts/**/proxy/**' --ignore 'packages/core-impl/test/uts/**/integration/**' 'packages/core-impl/test/uts/**/*.test.ts'",
+    "test:messagestream": "npm run build:node && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs 'packages/core-impl/test/messagestream/**/*.test.ts'",
     "test:uts:integration": "npm run build:node && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs 'packages/core-impl/test/uts/**/integration/**/*.test.ts'",
     "test:temporal": "npm run build:packages && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs --timeout 180000 'packages/core-impl/test/temporal/**/*.test.ts'",
     "test:temporal:unit": "npm run build:packages && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs 'packages/core-impl/test/temporal/unit/**/*.test.ts'",

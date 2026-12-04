@@ -124,6 +124,8 @@ class RealtimeChannel extends EventEmitter {
   stateTimer?: number | NodeJS.Timeout | null;
   retryTimer?: number | NodeJS.Timeout | null;
   retryCount: number = 0;
+  /** Number of detach() calls so far; lets an attach waiting on a pending detach notice a later detach (RTL4h). */
+  _detachRequestCount: number = 0;
   _push?: PushChannel;
   _object?: RealtimeObject;
 
@@ -384,6 +386,30 @@ class RealtimeChannel extends EventEmitter {
       return;
     }
 
+    /* RTL4h: a pending DETACH is still in flight. Attaching now would let the
+     * server's DETACHED reply for it arrive while we are attaching, and it would
+     * be treated as a server-initiated detach (RTL13). So wait for the detach to
+     * finish, then attach (or coalesce with another waiting attach, which has
+     * already moved the channel to attaching). If the channel ends up attached
+     * because the detach failed, there is nothing left to do (RTL4a). */
+    if (this.state === 'detaching') {
+      const detachRequestCount = this._detachRequestCount;
+      this.internalStateChanges.once(
+        ['attached', 'detached', 'suspended', 'failed'],
+        (stateChange: ChannelStateChange) => {
+          if (this._detachRequestCount !== detachRequestCount) {
+            // detach() was called again while this attach was waiting, so the later intent wins
+            callback?.(new ErrorInfo('Attach request superseded by a subsequent detach request', 90000, 409));
+          } else if (this.state === 'attached' && !forceReattach) {
+            callback?.(null, stateChange);
+          } else {
+            this._attach(forceReattach, attachReason, callback);
+          }
+        },
+      );
+      return;
+    }
+
     if (this.state !== 'attaching' || forceReattach) {
       this.requestState('attaching', attachReason);
     }
@@ -429,6 +455,7 @@ class RealtimeChannel extends EventEmitter {
   }
 
   async detach(): Promise<void> {
+    this._detachRequestCount++;
     const connectionManager = this.connectionManager;
     switch (this.state) {
       // RTL5j

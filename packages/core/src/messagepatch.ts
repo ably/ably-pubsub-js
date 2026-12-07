@@ -14,7 +14,8 @@ type MessagePatch = Pick<API.Message, 'action' | 'serial' | 'patches'> & Partial
  * with `encoding: json`, or as JSON text in a string. Operations with a path
  * follow the path through decoded values; JSON text is parsed, patched as
  * decoded values are, and written back as JSON text. An operation's JSON value
- * stays as text until it is applied.
+ * arrives decoded, or, in an operation built by the caller, can be JSON text
+ * with `encoding: json`.
  */
 
 const endOfArrayToken = '-';

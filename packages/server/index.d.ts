@@ -211,8 +211,8 @@ export interface RealtimePublisherChannel {
    */
   getMessage(serialOrMessage: string | Message): Promise<Message>;
   /**
-   * Publishes a message and returns a {@link MessageStream} that writes appends, updates and a
-   * delete to it, as `RealtimeChannel.newMessageStream` does.
+   * Publishes a message and returns a {@link MessageStream} that writes appends, updates, patches
+   * and a delete to it, as `RealtimeChannel.newMessageStream` does.
    *
    * The call picks its client as any other call on the handle does, and the stream writes through
    * that client for its whole life. Another call on the channel can still move the channel to

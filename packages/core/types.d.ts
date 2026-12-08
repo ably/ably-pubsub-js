@@ -2613,7 +2613,7 @@ export declare interface RealtimeChannel extends EventEmitter<channelEventCallba
    */
   patchMessage(message: Message, operation?: MessageOperation, options?: PublishOptions): Promise<UpdateDeleteResult>;
   /**
-   * Publishes a message and returns a {@link MessageStream} that writes appends, updates and a delete to it, such as a response streamed token by token.
+   * Publishes a message and returns a {@link MessageStream} that writes appends, updates, patches and a delete to it, such as a response streamed token by token.
    *
    * The channel must be configured to allow message updates and appends, enabled by a [rule](https://ably.com/docs/channels#rules). Message streams don't support encrypted channels, so on a channel whose {@link ChannelOptions} have a `cipher`, the call rejects with code 40000 before it publishes anything. It also rejects with code 40000 if a conflation rule discards the message, since the stream needs its serial.
    *
@@ -3137,7 +3137,7 @@ export interface UpdateDeleteResult {
 }
 
 /**
- * Writes a series of appends, updates and a delete to one message, such as a response streamed token by token. Get one from {@link RealtimeChannel.newMessageStream} or {@link RealtimeChannel.adoptMessageStream}.
+ * Writes a series of appends, updates, patches and a delete to one message, such as a response streamed token by token. Get one from {@link RealtimeChannel.newMessageStream} or {@link RealtimeChannel.adoptMessageStream}.
  *
  * Writes are sent as soon as you make them, and the methods that write return without waiting for the server. The stream numbers each write that isn't ephemeral with a sequence number, so the server applies the writes in order and never applies one twice. The stream keeps the content of the message in memory. If a write fails, the stream repairs the message by publishing that content as one update, or as one delete once the stream has deleted its message, and then sends the writes you made while the repair was in flight.
  *
@@ -3181,7 +3181,7 @@ export interface MessageStream {
    */
   append(message: Message, operation?: MessageOperation): void;
   /**
-   * Updates the message with patch semantics. Non-null `name`, `data`, and `extras` fields replace the message's. Returns without waiting for the server.
+   * Updates the message. Non-null `name`, `data`, and `extras` fields replace the message's, and null fields leave them unchanged. Returns without waiting for the server.
    *
    * Throws an {@link ErrorInfo} if the stream has stopped, is closed or aborted, or has deleted its message.
    *
@@ -3193,6 +3193,26 @@ export interface MessageStream {
    * ```
    */
   update(message: Message, operation?: MessageOperation): void;
+  /**
+   * Patches the message: sets, appends to or removes values inside its JSON `data`, and sets or removes its headers, as {@link RealtimeChannel.patchMessage} does. Pass a message with just `patches`. Its other fields are sent too, and the stream leaves them out of the content it keeps. Returns without waiting for the server.
+   *
+   * The stream applies the patch to the content it keeps, with the same result as {@link Message.applyPatch}, before it sends the patch. A repair then publishes the whole content as one update, so subscribers that apply patches must also handle a `message.update`.
+   *
+   * A message with `extras.ephemeral` set is sent without a sequence number and is not stored, so the stream does not apply it to its content or repair it if it fails. A subscriber that applies an ephemeral patch holds content the stored message doesn't have, until the next update.
+   *
+   * Throws an {@link ErrorInfo} if the stream has stopped, is closed or aborted, or has deleted its message. Throws one with code 40013, and sends nothing, if an operation can't be sent, or if the patch can't apply to the message's content, such as a path that doesn't exist.
+   *
+   * @param message - A {@link Message} with the `patches` to apply. Its `serial` is ignored.
+   * @param operation - An optional {@link MessageOperation} object containing metadata about the patch operation.
+   * @example
+   * ```ts
+   * stream.patch({ patches: { data: [{ op: 'append', path: '/content/0/text', data: ' sat' }] } });
+   * // sets one header and keeps the others, where close({ extras }) would replace all of extras
+   * stream.patch({ patches: { extras: { headers: [{ op: 'set', key: 'status', value: 'done' }] } } });
+   * await stream.close();
+   * ```
+   */
+  patch(message: Message, operation?: MessageOperation): void;
   /**
    * Marks the message as deleted. After this, the stream accepts no more writes. Call {@link MessageStream.close} to wait for the delete to apply. Returns without waiting for the server. A message with `extras.ephemeral` set is sent as any other ephemeral write is, and the stream stays open.
    *
@@ -3234,7 +3254,7 @@ export interface MessageStream {
   /**
    * Ends the stream without waiting for the server. Writes already sent may still apply, but the stream ignores their outcomes and makes no repairs. Pending {@link MessageStream.flush} and {@link MessageStream.close} promises reject. After this, the stream accepts no more writes. Calling `abort` again does nothing.
    *
-   * If you pass a message, the stream sends it as a last update, such as one that sets `extras.headers` to mark the message as aborted. It sends it even if the stream has stopped on an error. The update carries no sequence number, so the server applies it whatever writes before it failed. It uses patch semantics: non-null `name`, `data`, and `extras` fields replace the message's. The stream doesn't wait for it, and doesn't report or repair a failure.
+   * If you pass a message, the stream sends it as a last update, such as one that sets `extras.headers` to mark the message as aborted. It sends it even if the stream has stopped on an error. The update carries no sequence number, so the server applies it whatever writes before it failed. Non-null `name`, `data`, and `extras` fields replace the message's, and null fields leave them unchanged. The stream doesn't wait for it, and doesn't report or repair a failure.
    *
    * @param message - An optional {@link Message} to send as the last update. Its `serial` is ignored.
    * @param operation - An optional {@link MessageOperation} object containing metadata about that update.

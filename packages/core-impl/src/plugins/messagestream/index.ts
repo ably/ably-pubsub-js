@@ -1,12 +1,13 @@
 import * as API from '@ably/pubsub-core/api';
 import ErrorInfo from '../../common/lib/types/errorinfo';
-import Message from '../../common/lib/types/message';
+import Message, { encodePatches } from '../../common/lib/types/message';
+import { applyPatch } from '../../common/lib/types/messagepatch';
 import Logger from '../../common/lib/util/logger';
 import { isNil } from '../../common/lib/util/utils';
 import Platform from '../../common/platform';
 import type RealtimeChannel from '../../common/lib/client/realtimechannel';
 
-type MutationAction = 'message.update' | 'message.delete' | 'message.append';
+type MutationAction = 'message.update' | 'message.delete' | 'message.append' | 'message.patch';
 
 /** A MessageOperation with the version.sequence the stream numbers a write with. */
 export type SequencedOperation = API.MessageOperation & { sequence?: number };
@@ -80,7 +81,20 @@ function isEphemeral(message: API.Message): boolean {
 }
 
 /**
- * Writes the updates, deletes and appends to one message, numbering each with
+ * Returns the content's data in the form a repair sends it. A patch can set the
+ * whole of data to a JSON value that message data can't carry: a number or
+ * boolean, which the SDK refuses to encode, or null, which an update leaves
+ * out and so doesn't clear. A repair sends these as JSON text, as a patch does.
+ */
+function repairData(data: any): Pick<API.Message, 'data' | 'encoding'> {
+  if (typeof data === 'number' || typeof data === 'boolean' || data === null) {
+    return { data: JSON.stringify(data), encoding: 'json' };
+  }
+  return { data };
+}
+
+/**
+ * Writes the updates, appends, patches and delete to one message, numbering each with
  * version.sequence (see AITDR-040 and AITDR-043). Realtime applies a
  * sequenced write only if its sequence is exactly one more than the stored
  * sequence, so a write that fails makes every later one fail too, and realtime
@@ -168,7 +182,7 @@ export class MessageStream implements API.MessageStream {
     if (!ephemeral) {
       // checked before anything changes, so a refused append leaves the stream as it was
       const data = this.concat(this.content.data, message.data);
-      this.patch(message);
+      this.applyFields(message);
       this.content.data = data;
     }
     this.write({ action: 'message.append', message, operation, ephemeral });
@@ -178,7 +192,7 @@ export class MessageStream implements API.MessageStream {
     this.throwIfNotWritable('update');
     const ephemeral = isEphemeral(message);
     if (!ephemeral) {
-      this.patch(message);
+      this.applyFields(message);
       if (!isNil(message.data)) {
         this.content.data = message.data;
       }
@@ -192,7 +206,7 @@ export class MessageStream implements API.MessageStream {
     const ephemeral = isEphemeral(msg);
     if (!ephemeral) {
       // a delete is soft, so the deleted message keeps the content, and the delete's own fields replace the matching ones
-      this.patch(msg);
+      this.applyFields(msg);
       if (!isNil(msg.data)) {
         this.content.data = msg.data;
       }
@@ -201,6 +215,41 @@ export class MessageStream implements API.MessageStream {
     if (!ephemeral) {
       this.deletion = write;
     }
+  }
+
+  patch(message: API.Message, operation?: API.MessageOperation): void {
+    this.throwIfNotWritable('patch');
+    const ephemeral = isEphemeral(message);
+    const patches = message.patches;
+    try {
+      // the checks patchMessage runs when it sends a patch, so a patch that can't be sent is refused when it's made
+      if (patches) {
+        encodePatches(patches);
+      }
+    } catch (err) {
+      throw this.patchError(
+        err,
+        'Fix the operation the error names. A set needs a string, binary or JSON value, an append needs a string or binary with no encoding, and a remove has no data. Binary data is allowed only on an operation without a path.',
+      );
+    }
+    if (!ephemeral) {
+      // checked before anything changes, so a refused patch leaves the stream as it was
+      let patched: API.Message;
+      try {
+        patched = applyPatch(
+          { serial: this.serial, data: this.content.data, extras: this.content.extras },
+          { action: 'message.patch', serial: this.serial, patches },
+        );
+      } catch (err) {
+        throw this.patchError(
+          err,
+          'Check the patch against stream.message, which holds the content the patch applies to. A path must lead into a JSON object or array in its data, and an append or remove needs the value at the path to exist. A header remove needs the header to be set. To replace data of another shape, call stream.update() instead.',
+        );
+      }
+      this.content.data = patched.data;
+      this.content.extras = patched.extras;
+    }
+    this.write({ action: 'message.patch', message, operation, ephemeral });
   }
 
   async flush(): Promise<void> {
@@ -454,8 +503,8 @@ export class MessageStream implements API.MessageStream {
     return Message.fromValues({
       serial: this.serial,
       name: content.name,
-      data: content.data,
       extras: content.extras,
+      ...repairData(content.data),
     });
   }
 
@@ -532,7 +581,7 @@ export class MessageStream implements API.MessageStream {
   }
 
   /** As realtime does, a write that sets name or extras replaces them, and one that doesn't keeps them. */
-  private patch(message: API.Message): void {
+  private applyFields(message: API.Message): void {
     if (!isNil(message.name)) {
       this.content.name = message.name;
     }
@@ -575,6 +624,15 @@ export class MessageStream implements API.MessageStream {
           'Remove the cipher with channel.setOptions({ cipher: undefined }) before you write to the stream again.',
       });
     }
+  }
+
+  private patchError(err: unknown, remediation: string): ErrorInfo {
+    return new ErrorInfo({
+      message: 'Unable to patch stream; ' + ((err as Error)?.message ?? String(err)),
+      code: 40013,
+      statusCode: 400,
+      remediation,
+    });
   }
 
   private abortedError(): ErrorInfo {

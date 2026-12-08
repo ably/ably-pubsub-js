@@ -221,7 +221,8 @@ function decodePatchDataOperation(op: API.MessagePatchDataOperation): API.Messag
   return encoding ? { ...rest, data, encoding } : { ...rest, data };
 }
 
-function encodePatches(patches: API.MessagePatches): API.MessagePatches {
+// Exported for MessageStream, which checks a patch when it's made rather than when it's sent
+export function encodePatches(patches: API.MessagePatches): API.MessagePatches {
   if (!patches.data) {
     return patches;
   }

@@ -51,6 +51,7 @@ export {
   XHRRequest,
   FetchRequest,
   MessageInteractions,
+  MessageStream,
   ErrorInfo,
 } from '@ably/pubsub-core/modular';
 export type { ModularPlugins } from '@ably/pubsub-core/modular';

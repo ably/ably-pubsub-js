@@ -44,4 +44,5 @@ export * from './modular/transports';
 export * from './modular/http';
 export { Http } from '../../common/lib/client/http';
 export { FilteredSubscriptions as MessageInteractions } from '../../common/lib/client/filteredsubscriptions';
+export { default as MessageStream } from '../../plugins/messagestream';
 export { BaseHttp, BaseRealtime, ErrorInfo };

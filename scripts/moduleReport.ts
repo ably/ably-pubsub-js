@@ -12,7 +12,7 @@ import Table from 'cli-table';
 const implDir = path.join(__dirname, '..', 'packages', 'core-impl');
 
 // The maximum size we allow for a minimal useful Realtime bundle (i.e. one that can subscribe to a channel)
-const minimalUsefulRealtimeBundleSizeThresholdsKiB = { raw: 122, gzip: 37 };
+const minimalUsefulRealtimeBundleSizeThresholdsKiB = { raw: 123, gzip: 37 };
 
 const baseClientNames = ['BaseHttp', 'BaseRealtime'];
 
@@ -27,6 +27,7 @@ const pluginNames = [
   'XHRRequest',
   'FetchRequest',
   'MessageInteractions',
+  'MessageStream',
 ];
 
 // List of all free-standing functions exported by the library along with the

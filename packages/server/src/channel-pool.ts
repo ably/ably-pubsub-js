@@ -2,6 +2,7 @@ import type * as Ably from '@ably/pubsub-core/api';
 import { ErrorInfo } from '@ably/pubsub-core';
 import { createLogger, Logger } from '../../core-impl/side/logger';
 import type { LoggerInstance, LogOptions } from '../../core-impl/side/logger';
+import { whenFinished } from '../../core-impl/side/message-stream';
 import type {
   RealtimeChannelPool,
   RealtimeChannelPoolOptions,
@@ -204,6 +205,22 @@ export class DefaultRealtimeChannelPool implements RealtimeChannelPool {
     );
     this.inFlight.add(settled);
     return result;
+  }
+
+  /**
+   * Counts an open stream as in flight on its channel until the stream finishes, as a publish in
+   * flight is counted, so the pool keeps the channel's record after its handles are released. The
+   * stream stays out of `inFlight`, which `close()` waits for, so `close()` cuts an open stream as
+   * `connection.close()` does. The stream keeps the channel object it was created on, so a later
+   * call that moves the channel to another client leaves the stream where it is.
+   */
+  holdStream(binding: Binding, stream: Ably.MessageStream): Ably.MessageStream {
+    binding.inFlight++;
+    void whenFinished(stream).then(() => {
+      binding.inFlight--;
+      this.dropIfUnused(binding);
+    });
+    return stream;
   }
 
   releaseHandle(binding: Binding): void {
@@ -625,6 +642,16 @@ class PooledPublisherChannel implements RealtimePublisherChannel {
 
   getMessage(serialOrMessage: string | Ably.Message): Promise<Ably.Message> {
     return this.run((channel) => channel.getMessage(serialOrMessage));
+  }
+
+  // The stream is counted inside the operation, before run() settles the call, so the channel's
+  // record is never dropped between the two.
+  newMessageStream(message: Ably.Message): Promise<Ably.MessageStream> {
+    return this.run(async (channel) => this.pool.holdStream(this.binding, await channel.newMessageStream(message)));
+  }
+
+  adoptMessageStream(message: Ably.Message): Promise<Ably.MessageStream> {
+    return this.run(async (channel) => this.pool.holdStream(this.binding, channel.adoptMessageStream(message)));
   }
 
   release(): void {

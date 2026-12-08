@@ -329,6 +329,10 @@ export async function channelMethods(): Promise<unknown> {
     updateMessage: await channel.updateMessage({ serial: 's1', data: 'new' }, { description: 'edit' }, { p: '1' }),
     deleteMessage: await channel.deleteMessage({ serial: 's1' }),
     appendMessage: await channel.appendMessage({ serial: 's1', data: ' more' }, undefined, { q: '2' }),
+    patchMessage: await channel.patchMessage(
+      { serial: 's1', patches: { data: [{ op: 'append', path: '/text', data: '!' }] } },
+      { description: 'patch' },
+    ),
     getMessageVersions: describePage(await (await channel.getMessageVersions('s1', { limit: 5 })).next()),
     presenceGet: describePage(await (await channel.presence.get({ clientId: 'c1' })).next()),
     presenceHistory: describePage(await (await channel.presence.history({ limit: 2 })).next()),

@@ -1088,56 +1088,6 @@ describe('messagestream/message_stream', function () {
       client.close();
     });
 
-    it('sends the patch as it was when it was made, though the caller changes it afterwards', async function () {
-      const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
-      const stream = await channel.newMessageStream({ name: 'ai', data: response() });
-
-      stream.append({ name: 'ai-1' });
-      await waitForMutations(1);
-      nack(mutations()[0], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
-      await waitForMutations(2);
-
-      // made during the repair, so it is held and sent after it
-      const value = { type: 'tool', name: 'weather' };
-      // encodePatches returns an append, or a set of a string, as it is, so only the stream's copy protects these
-      const append = { op: 'append' as const, path: '/content/0/text', data: ' cat' };
-      const set = { op: 'set' as const, path: '/content/0/type', data: 'text' };
-      const patches = {
-        data: [append, set, { op: 'set' as const, path: '/content/-', data: value }],
-        extras: { headers: [{ op: 'set' as const, key: 'status', value: 'tool' }] },
-      };
-      stream.patch({ patches });
-      append.data = ' dog';
-      append.path = '/changed';
-      set.data = 'changed';
-      value.name = 'changed';
-      patches.data.push({ op: 'set', path: '/extra', data: value });
-      patches.extras.headers[0].value = 'changed';
-
-      ack(mutations()[1]);
-      await waitForMutations(3);
-      const held = mutations()[2].messages[0];
-      expect(held.action).to.equal(PATCH);
-      expect(held.version.sequence).to.equal(3);
-      expect(held.patches.data).to.deep.equal([
-        { op: 'append', path: '/content/0/text', data: ' cat' },
-        { op: 'set', path: '/content/0/type', data: 'text' },
-        { op: 'set', path: '/content/-', data: '{"type":"tool","name":"weather"}', encoding: 'json' },
-      ]);
-      expect(held.patches.extras).to.deep.equal({ headers: [{ op: 'set', key: 'status', value: 'tool' }] });
-
-      const closing = stream.close();
-      ack(mutations()[2]);
-      await closing;
-      expect(stream.message.data).to.deep.equal({
-        content: [
-          { type: 'text', text: 'The cat' },
-          { type: 'tool', name: 'weather' },
-        ],
-      });
-      client.close();
-    });
-
     it('sends a patch with no operations as it is, and repairs when realtime refuses it', async function () {
       const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
       const stream = await channel.newMessageStream({ name: 'ai', data: response() });

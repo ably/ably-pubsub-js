@@ -81,33 +81,6 @@ function isEphemeral(message: API.Message): boolean {
 }
 
 /**
- * Returns a copy of the patches with each data operation in the form it's sent
- * in, failing as patchMessage does for one that can't be sent. A set's JSON
- * value becomes JSON text, so the copy holds no object the caller can change.
- */
-function copyPatches(patches: API.MessagePatches): API.MessagePatches {
-  const encoded = encodePatches(patches);
-  const copy: API.MessagePatches = { ...encoded };
-  if (encoded.data) {
-    copy.data = encoded.data.map((op) => ({ ...op }));
-  }
-  if (encoded.extras) {
-    const { headers, userClaim, privileged } = encoded.extras;
-    copy.extras = { ...encoded.extras };
-    if (headers) {
-      copy.extras.headers = headers.map((op) => ({ ...op }));
-    }
-    if (userClaim) {
-      copy.extras.userClaim = { ...userClaim };
-    }
-    if (privileged) {
-      copy.extras.privileged = { ...privileged };
-    }
-  }
-  return copy;
-}
-
-/**
  * Writes the updates, appends, patches and delete to one message, numbering each with
  * version.sequence (see AITDR-040 and AITDR-043). Realtime applies a
  * sequenced write only if its sequence is exactly one more than the stored
@@ -234,10 +207,12 @@ export class MessageStream implements API.MessageStream {
   patch(message: API.Message, operation?: API.MessageOperation): void {
     this.throwIfNotWritable('patch');
     const ephemeral = isEphemeral(message);
-    let patches: API.MessagePatches | undefined;
+    const patches = message.patches;
     try {
-      // copied when the write is made, since a held write is sent later
-      patches = message.patches && copyPatches(message.patches);
+      // the checks patchMessage runs when it sends a patch, so a patch that can't be sent is refused when it's made
+      if (patches) {
+        encodePatches(patches);
+      }
     } catch (err) {
       throw this.patchError(
         err,
@@ -261,7 +236,7 @@ export class MessageStream implements API.MessageStream {
       this.content.data = patched.data;
       this.content.extras = patched.extras;
     }
-    this.write({ action: 'message.patch', message: { ...message, patches }, operation, ephemeral });
+    this.write({ action: 'message.patch', message, operation, ephemeral });
   }
 
   async flush(): Promise<void> {

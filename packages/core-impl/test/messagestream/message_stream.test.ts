@@ -27,6 +27,7 @@ const CREATE = 0;
 const UPDATE = 1;
 const DELETE = 2;
 const APPEND = 5;
+const PATCH = 6;
 
 function sequenceError(stored: number) {
   return {
@@ -897,6 +898,363 @@ describe('messagestream/message_stream', function () {
     await flushAsync();
     expect(mutations().length).to.equal(0);
     client.close();
+  });
+
+  describe('patch', function () {
+    // a fresh object each time, so a test that compares against it can catch a change made in place
+    const response = () => ({ content: [{ type: 'text', text: 'The' }] });
+
+    it('sends a patch numbered in sequence with the other writes, and applies it to the message', async function () {
+      const { client, channel, mutations, ack, waitForMutations } = await setup();
+      const data = response();
+      const stream = await channel.newMessageStream({ name: 'ai', data });
+
+      stream.append({ extras: { headers: { step: '1' } } } as any);
+      expect(
+        stream.patch(
+          {
+            patches: {
+              data: [
+                { op: 'append', path: '/content/0/text', data: ' cat' },
+                { op: 'set', path: '/content/-', data: { type: 'tool', name: 'weather' } },
+              ],
+              extras: { headers: [{ op: 'set', key: 'status', value: 'streaming' }] },
+            },
+          },
+          { description: 'token' },
+        ),
+      ).to.be.undefined;
+      const flushing = stream.flush();
+      await waitForMutations(2);
+
+      const wire = mutations()[1].messages[0];
+      expect(wire.action).to.equal(PATCH);
+      expect(wire.serial).to.equal(MESSAGE_SERIAL);
+      expect(wire.version).to.deep.equal({ description: 'token', sequence: 2 });
+      expect(wire.patches.data).to.deep.equal([
+        { op: 'append', path: '/content/0/text', data: ' cat' },
+        { op: 'set', path: '/content/-', data: '{"type":"tool","name":"weather"}', encoding: 'json' },
+      ]);
+      expect(wire.patches.extras).to.deep.equal({ headers: [{ op: 'set', key: 'status', value: 'streaming' }] });
+
+      ack(mutations()[0]);
+      ack(mutations()[1]);
+      await flushing;
+      expect(stream.message).to.deep.equal({
+        serial: MESSAGE_SERIAL,
+        name: 'ai',
+        data: {
+          content: [
+            { type: 'text', text: 'The cat' },
+            { type: 'tool', name: 'weather' },
+          ],
+        },
+        extras: { headers: { step: '1', status: 'streaming' } },
+        version: { sequence: 2 },
+      });
+      // the patch copies what it changes, so the message passed to newMessageStream is left as it was
+      expect(data).to.deep.equal(response());
+      client.close();
+    });
+
+    it('repairs a failed patch with one update holding the patched content', async function () {
+      const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: response() });
+
+      stream.patch({ patches: { data: [{ op: 'append', path: '/content/0/text', data: ' cat' }] } });
+      stream.patch({ patches: { extras: { headers: [{ op: 'set', key: 'status', value: 'done' }] } } });
+      await waitForMutations(2);
+      nack(mutations()[0], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
+      nack(mutations()[1], sequenceError(0));
+      await waitForMutations(3);
+
+      const repair = mutations()[2].messages[0];
+      expect(repair.action).to.equal(UPDATE);
+      expect(repair.version.sequence).to.equal(1);
+      expect(repair.name).to.equal('ai');
+      expect(repair.encoding).to.equal('json');
+      expect(JSON.parse(repair.data)).to.deep.equal({ content: [{ type: 'text', text: 'The cat' }] });
+      expect(repair.extras).to.deep.equal({ headers: { status: 'done' } });
+      expect(repair.patches).to.be.undefined;
+
+      const closing = stream.close();
+      ack(mutations()[2]);
+      await closing;
+      client.close();
+    });
+
+    it('throws 40013 and sends nothing for a patch that cannot apply to the content', async function () {
+      const { client, channel, mutations, waitForMutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: response() });
+
+      for (const patches of [
+        { data: [{ op: 'append' as const, path: '/content/1/text', data: ' cat' }] },
+        { data: [{ op: 'append' as const, path: '/content/0', data: ' cat' }] },
+        { extras: { headers: [{ op: 'remove' as const, key: 'status' }] } },
+      ]) {
+        let err: any;
+        try {
+          stream.patch({ patches });
+        } catch (e) {
+          err = e;
+        }
+        expect(err?.code).to.equal(40013);
+        expect(err.statusCode).to.equal(400);
+        expect(err.message).to.match(/^Unable to patch stream; /);
+        expect(err.remediation).to.be.a('string');
+      }
+
+      // a later operation in the patch fails, so the earlier one isn't applied either
+      expect(() =>
+        stream.patch({
+          patches: {
+            data: [
+              { op: 'append', path: '/content/0/text', data: ' cat' },
+              { op: 'remove', path: '/missing' },
+            ],
+          },
+        }),
+      )
+        .to.throw()
+        .with.property('code', 40013);
+      await flushAsync();
+      expect(mutations().length).to.equal(0);
+      expect(stream.message.data).to.deep.equal(response());
+
+      stream.append({ name: 'ai-2' });
+      await waitForMutations(1);
+      expect(mutations()[0].messages[0].version.sequence).to.equal(1);
+      client.close();
+    });
+
+    it('throws 40013 and sends nothing for a patch on data that is not JSON', async function () {
+      const { client, channel, mutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+      expect(() => stream.patch({ patches: { data: [{ op: 'set', path: '/text', data: 'The cat' }] } }))
+        .to.throw()
+        .with.property('code', 40013);
+      await flushAsync();
+      expect(mutations().length).to.equal(0);
+      expect(stream.message.data).to.equal('The');
+      client.close();
+    });
+
+    it('throws 40013 and sends nothing for an operation that cannot be sent', async function () {
+      const { client, channel, mutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: response() });
+
+      for (const op of [
+        { op: 'set', path: '/count', data: BigInt(1) },
+        { op: 'set', path: '/count' },
+        { op: 'remove', path: '/content', data: 'x' },
+        { op: 'append', path: '/content/0/text', data: 1 },
+        { op: 'set', path: '/count', data: '1', encoding: 'base64' },
+        { op: 'set', path: '/count', data: new Uint8Array([1]) },
+      ]) {
+        expect(() => stream.patch({ patches: { data: [op as any] } }))
+          .to.throw()
+          .with.property('code', 40013);
+      }
+      await flushAsync();
+      expect(mutations().length).to.equal(0);
+      expect(stream.message.data).to.deep.equal(response());
+      client.close();
+    });
+
+    it('sends an ephemeral patch without a sequence or applying it, and still checks it can be sent', async function () {
+      const { client, channel, mutations, ack, waitForMutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: response() });
+
+      // the path doesn't exist, but an ephemeral patch isn't applied to the content, so it is sent
+      stream.patch({
+        patches: { data: [{ op: 'set', path: '/thinking/text', data: '…' }] },
+        extras: { ephemeral: true },
+      });
+      expect(() => stream.patch({ patches: { data: [{ op: 'set', path: '/thinking' }] }, extras: { ephemeral: true } }))
+        .to.throw()
+        .with.property('code', 40013);
+      stream.patch({ patches: { data: [{ op: 'append', path: '/content/0/text', data: ' cat' }] } });
+      const flushing = stream.flush();
+      await waitForMutations(2);
+
+      expect(mutations()[0].messages[0].action).to.equal(PATCH);
+      expect(mutations()[0].messages[0].version?.sequence).to.be.undefined;
+      expect(mutations()[1].messages[0].version.sequence).to.equal(1);
+      ack(mutations()[0]);
+      ack(mutations()[1]);
+      await flushing;
+      expect(stream.message.data).to.deep.equal({ content: [{ type: 'text', text: 'The cat' }] });
+      client.close();
+    });
+
+    it('sends the patch as it was when it was made, though the caller changes it afterwards', async function () {
+      const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: response() });
+
+      stream.append({ name: 'ai-1' });
+      await waitForMutations(1);
+      nack(mutations()[0], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
+      await waitForMutations(2);
+
+      // made during the repair, so it is held and sent after it
+      const value = { type: 'tool', name: 'weather' };
+      // encodePatches returns an append, or a set of a string, as it is, so only the stream's copy protects these
+      const append = { op: 'append' as const, path: '/content/0/text', data: ' cat' };
+      const set = { op: 'set' as const, path: '/content/0/type', data: 'text' };
+      const patches = {
+        data: [append, set, { op: 'set' as const, path: '/content/-', data: value }],
+        extras: { headers: [{ op: 'set' as const, key: 'status', value: 'tool' }] },
+      };
+      stream.patch({ patches });
+      append.data = ' dog';
+      append.path = '/changed';
+      set.data = 'changed';
+      value.name = 'changed';
+      patches.data.push({ op: 'set', path: '/extra', data: value });
+      patches.extras.headers[0].value = 'changed';
+
+      ack(mutations()[1]);
+      await waitForMutations(3);
+      const held = mutations()[2].messages[0];
+      expect(held.action).to.equal(PATCH);
+      expect(held.version.sequence).to.equal(3);
+      expect(held.patches.data).to.deep.equal([
+        { op: 'append', path: '/content/0/text', data: ' cat' },
+        { op: 'set', path: '/content/0/type', data: 'text' },
+        { op: 'set', path: '/content/-', data: '{"type":"tool","name":"weather"}', encoding: 'json' },
+      ]);
+      expect(held.patches.extras).to.deep.equal({ headers: [{ op: 'set', key: 'status', value: 'tool' }] });
+
+      const closing = stream.close();
+      ack(mutations()[2]);
+      await closing;
+      expect(stream.message.data).to.deep.equal({
+        content: [
+          { type: 'text', text: 'The cat' },
+          { type: 'tool', name: 'weather' },
+        ],
+      });
+      client.close();
+    });
+
+    it('sends a patch with no operations as it is, and repairs when realtime refuses it', async function () {
+      const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: response() });
+      const empty = {
+        message: 'a message.patch requires at least one patch operation in patches',
+        code: 40000,
+        statusCode: 400,
+      };
+
+      stream.patch({});
+      stream.patch({ patches: {} });
+      await waitForMutations(2);
+      expect(mutations().map((pm) => pm.messages[0].action)).to.deep.equal([PATCH, PATCH]);
+      expect(mutations().map((pm) => pm.messages[0].version.sequence)).to.deep.equal([1, 2]);
+
+      nack(mutations()[0], empty);
+      nack(mutations()[1], empty);
+      await waitForMutations(3);
+      // the NACKs didn't report the stored sequence, so the repair goes one past the last write sent
+      const repair = mutations()[2].messages[0];
+      expect(repair.action).to.equal(UPDATE);
+      expect(repair.version.sequence).to.equal(3);
+      expect(JSON.parse(repair.data)).to.deep.equal(response());
+
+      nack(mutations()[2], sequenceError(0));
+      await waitForMutations(4);
+      expect(mutations()[3].messages[0].version.sequence).to.equal(1);
+      const closing = stream.close();
+      ack(mutations()[3]);
+      await closing;
+      expect(stream.message.data).to.deep.equal(response());
+      expect(stream.message.version).to.deep.equal({ sequence: 1 });
+      client.close();
+    });
+
+    it('sends name, data and extras alongside the patches, and leaves them out of the content', async function () {
+      const { client, channel, mutations, ack, waitForMutations } = await setup();
+      const stream = await channel.newMessageStream({ name: 'ai', data: response() });
+
+      stream.patch({
+        name: 'other',
+        data: 'other',
+        extras: { headers: { other: 'x' } },
+        patches: { data: [{ op: 'append', path: '/content/0/text', data: ' cat' }] },
+      });
+      const flushing = stream.flush();
+      await waitForMutations(1);
+      const wire = mutations()[0].messages[0];
+      expect(wire.name).to.equal('other');
+      expect(wire.data).to.equal('other');
+      expect(wire.extras).to.deep.equal({ headers: { other: 'x' } });
+
+      ack(mutations()[0]);
+      await flushing;
+      expect(stream.message.name).to.equal('ai');
+      expect(stream.message.data).to.deep.equal({ content: [{ type: 'text', text: 'The cat' }] });
+      expect(stream.message.extras).to.be.undefined;
+      client.close();
+    });
+
+    it('refuses a patch on a stream stopped by an error, and once the channel has a cipher', async function () {
+      const { client, channel, mutations, nack, waitForMutations } = await setup();
+      const patch = { patches: { data: [{ op: 'append' as const, path: '/content/0/text', data: ' cat' }] } };
+      const denied = { message: 'permission denied', code: 40160, statusCode: 401 };
+
+      const stopped = await channel.newMessageStream({ name: 'ai', data: response() });
+      stopped.patch(patch);
+      const closing = stopped.close();
+      closing.catch(() => {});
+      await waitForMutations(1);
+      nack(mutations()[0], denied);
+      await waitForMutations(2);
+      nack(mutations()[1], denied);
+      try {
+        await closing;
+        expect.fail('close should have rejected');
+      } catch (err: any) {
+        expect(err.code).to.equal(40160);
+      }
+      expect(() => stopped.patch(patch))
+        .to.throw()
+        .with.property('code', 40160);
+
+      const encrypted = channel.adoptMessageStream({ serial: MESSAGE_SERIAL, data: response() });
+      await channel.setOptions({ cipher: { key: 'MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=' } });
+      expect(() => encrypted.patch(patch))
+        .to.throw()
+        .with.property('code', 40000);
+      await flushAsync();
+      expect(mutations().length).to.equal(2);
+      expect(encrypted.message.data).to.deep.equal(response());
+      client.close();
+    });
+
+    it('refuses a patch once the stream has deleted its message, closed or aborted', async function () {
+      const { client, channel } = await setup();
+      const patch = { patches: { data: [{ op: 'append' as const, path: '/content/0/text', data: ' cat' }] } };
+
+      const deleted = channel.adoptMessageStream({ serial: MESSAGE_SERIAL, data: response() });
+      deleted.delete();
+      expect(() => deleted.patch(patch))
+        .to.throw()
+        .with.property('code', 40000);
+
+      const closed = channel.adoptMessageStream({ serial: MESSAGE_SERIAL, data: response() });
+      closed.close().catch(() => {});
+      expect(() => closed.patch(patch))
+        .to.throw()
+        .with.property('code', 40000);
+
+      const aborted = channel.adoptMessageStream({ serial: MESSAGE_SERIAL, data: response() });
+      aborted.abort();
+      expect(() => aborted.patch(patch))
+        .to.throw()
+        .with.property('code', 40000);
+      client.close();
+    });
   });
 
   describe('adoptMessageStream', function () {

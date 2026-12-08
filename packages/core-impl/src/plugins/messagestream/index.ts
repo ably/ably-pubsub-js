@@ -81,6 +81,19 @@ function isEphemeral(message: API.Message): boolean {
 }
 
 /**
+ * Returns the content's data in the form a repair sends it. A patch can set the
+ * whole of data to a JSON value that message data can't carry: a number or
+ * boolean, which the SDK refuses to encode, or null, which an update leaves
+ * out and so doesn't clear. A repair sends these as JSON text, as a patch does.
+ */
+function repairData(data: any): Pick<API.Message, 'data' | 'encoding'> {
+  if (typeof data === 'number' || typeof data === 'boolean' || data === null) {
+    return { data: JSON.stringify(data), encoding: 'json' };
+  }
+  return { data };
+}
+
+/**
  * Writes the updates, appends, patches and delete to one message, numbering each with
  * version.sequence (see AITDR-040 and AITDR-043). Realtime applies a
  * sequenced write only if its sequence is exactly one more than the stored
@@ -490,8 +503,8 @@ export class MessageStream implements API.MessageStream {
     return Message.fromValues({
       serial: this.serial,
       name: content.name,
-      data: content.data,
       extras: content.extras,
+      ...repairData(content.data),
     });
   }
 

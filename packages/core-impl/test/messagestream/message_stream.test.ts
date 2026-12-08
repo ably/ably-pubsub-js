@@ -1088,6 +1088,39 @@ describe('messagestream/message_stream', function () {
       client.close();
     });
 
+    for (const [value, text] of [
+      [42, '42'],
+      [true, 'true'],
+      [null, 'null'],
+    ] as const) {
+      it(`repairs a patch that sets data to ${text} by sending ${text} as JSON`, async function () {
+        const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
+        const stream = channel.adoptMessageStream({ serial: MESSAGE_SERIAL, data: response() });
+
+        stream.patch({ patches: { data: [{ op: 'set', data: value }] } });
+        const closing = stream.close();
+        let closeErr: any;
+        closing.catch((err: any) => (closeErr = err));
+        await waitForMutations(1);
+        expect(mutations()[0].messages[0].patches.data).to.deep.equal([{ op: 'set', data: text, encoding: 'json' }]);
+
+        nack(mutations()[0], { message: 'rate limit exceeded', code: 42910, statusCode: 429 });
+        // the repair is sent, or the stream stops if it can't encode the repair
+        await Promise.race([waitForMutations(2), closing.catch(() => {})]);
+        expect(closeErr, 'the stream stopped instead of repairing').to.be.undefined;
+
+        const repair = mutations()[1].messages[0];
+        expect(repair.action).to.equal(UPDATE);
+        expect(repair.data).to.equal(text);
+        expect(repair.encoding).to.equal('json');
+
+        ack(mutations()[1]);
+        await closing;
+        expect(stream.message.data).to.equal(value);
+        client.close();
+      });
+    }
+
     it('sends a patch with no operations as it is, and repairs when realtime refuses it', async function () {
       const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
       const stream = await channel.newMessageStream({ name: 'ai', data: response() });

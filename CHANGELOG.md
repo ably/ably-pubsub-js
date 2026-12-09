@@ -2,6 +2,19 @@
 
 This contains only the most important and/or user-facing changes; for a full changelog, see the commit history.
 
+## [3.4.0](https://github.com/ably/ably-pubsub-js/tree/3.4.0) (2026-12-08)
+
+[Full Changelog](https://github.com/ably/ably-pubsub-js/compare/3.3.0...3.4.0)
+
+This release makes it easier to stream content into a single message, such as an AI response that grows token by token: patch part of a message without resending it, write to one message in order with `MessageStream`, or relay a Temporal workflow's stream to Ably channels.
+
+### What's Changed
+
+- Add message patches. `patchMessage` on `HttpChannel` and `RealtimeChannel` sets, appends to or removes values inside a message's JSON `data`, and sets or removes its headers, without resending the whole message. Subscribers receive the change as a `message.patch` action and apply it to their copy with `Message.applyPatch`, or `applyMessagePatch` from the modular build [#2358](https://github.com/ably/ably-pubsub-js/pull/2358)
+- Add `newMessageStream()` and `adoptMessageStream()` to `RealtimeChannel` and to the `RealtimePublisherChannel` handle a `RealtimeChannelPool` gives out. A `MessageStream` writes appends, updates, patches and a delete to one message in order, and repairs the message with a single update when a write fails. Modular clients must include the new `MessageStream` plugin [#2367](https://github.com/ably/ably-pubsub-js/pull/2367), [#2370](https://github.com/ably/ably-pubsub-js/pull/2370)
+- Add a relay to the Temporal plugin that publishes a workflow's Workflow Stream to Ably channels. Start it from workflow code with `startAblyRelay`, and register `AblyRelayPlugin` on the worker. It needs `@temporalio/*` 1.27.0 or later and `@temporalio/workflow-streams`. See the Relaying Workflow Streams section of `docs/temporal.md` [#2359](https://github.com/ably/ably-pubsub-js/pull/2359)
+- `@ably/pubsub-device` and `@ably/pubsub-server` now require `ws` 8.23.0 or later, which fixes the memory exhaustion vulnerability GHSA-37g9-w4hg-h9qr [#2368](https://github.com/ably/ably-pubsub-js/pull/2368)
+
 ## [3.3.0](https://github.com/ably/ably-pubsub-js/tree/3.3.0) (2026-11-27)
 
 [Full Changelog](https://github.com/ably/ably-pubsub-js/compare/3.2.0...3.3.0)

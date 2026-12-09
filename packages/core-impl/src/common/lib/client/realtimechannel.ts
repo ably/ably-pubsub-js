@@ -126,6 +126,12 @@ class RealtimeChannel extends EventEmitter {
   stateTimer?: number | NodeJS.Timeout | null;
   retryTimer?: number | NodeJS.Timeout | null;
   retryCount: number = 0;
+  /**
+   * The latest public attach() or detach() request, including an attach() on an already attached channel
+   * (which sends nothing). Read by an attach waiting on a pending detach (RTL4h)
+   * and by a detach waiting on a pending attach (RTL5i) to tell whether a later request has overtaken it.
+   */
+  _requestedState?: 'attached' | 'detached';
   _push?: PushChannel;
   _object?: RealtimeObject;
 
@@ -353,6 +359,9 @@ class RealtimeChannel extends EventEmitter {
   }
 
   async attach(): Promise<ChannelStateChange | null> {
+    // Record the request even when already attached: an 'attached' listener that calls attach() while a
+    // detach is waiting for the pending attach supersedes that detach.
+    this._requestedState = 'attached';
     if (this.state === 'attached') {
       return null;
     }
@@ -383,6 +392,34 @@ class RealtimeChannel extends EventEmitter {
     const connectionManager = this.connectionManager;
     if (!connectionManager.activeState()) {
       callback(connectionManager.getError());
+      return;
+    }
+
+    /* RTL4h: a pending DETACH is still in flight. Attaching now would let the
+     * server's DETACHED reply for it arrive while we are attaching, and it would
+     * be treated as a server-initiated detach (RTL13). So wait for the detach to
+     * finish, then attach (or coalesce with another waiting attach, which has
+     * already moved the channel to attaching). If the channel ends up attached
+     * because the detach failed, there is nothing left to do (RTL4a).
+     * detach() waits for a pending attach in the same way (RTL5i). Whichever of
+     * attach() and detach() was called last decides what a waiting request does. */
+    if (this.state === 'detaching') {
+      this.internalStateChanges.once(
+        ['attached', 'detached', 'suspended', 'failed'],
+        (stateChange: ChannelStateChange) => {
+          // A decode failure recovery (forceReattach) is not a public attach(), so a detach
+          // that timed out (RTL5f) and left the channel attached does not cancel it: it still
+          // has to re-attach. A detach that succeeded does cancel it.
+          if (this._requestedState !== 'attached' && !(forceReattach && this.state === 'attached')) {
+            // detach() was called after this attach, so the later intent wins
+            callback?.(new ErrorInfo('Attach request superseded by a subsequent detach request', 90000, 409));
+          } else if (this.state === 'attached' && !forceReattach) {
+            callback?.(null, stateChange);
+          } else {
+            this._attach(forceReattach, attachReason, callback);
+          }
+        },
+      );
       return;
     }
 
@@ -431,6 +468,7 @@ class RealtimeChannel extends EventEmitter {
   }
 
   async detach(): Promise<void> {
+    this._requestedState = 'detached';
     const connectionManager = this.connectionManager;
     switch (this.state) {
       // RTL5j
@@ -454,6 +492,23 @@ class RealtimeChannel extends EventEmitter {
         if (connectionManager.state.state !== 'connected') {
           this.notifyState('detached');
           return;
+        }
+        /* RTL5i: a pending ATTACH is still in flight. Sending DETACH now would let the server's
+         * ATTACHED arrive while detaching (RTL5k re-sends DETACH), and the extra DETACHED reply
+         * could be taken for a server-initiated detach (RTL13) if the channel is attached again
+         * in the meantime. So wait for the attach to finish, then detach from the state it
+         * reached, unless attach() was called after this detach. As RTL5i requires, detach() on
+         * an attaching channel therefore takes as long as the attach, bounded by its timeout. */
+        if (this.state === 'attaching') {
+          return new Promise((resolve, reject) => {
+            this.internalStateChanges.once(['attached', 'detached', 'suspended', 'failed'], () => {
+              if (this._requestedState !== 'detached') {
+                reject(new ErrorInfo('Detach request superseded by a subsequent attach request', 90000, 409));
+              } else {
+                this.detach().then(resolve, reject);
+              }
+            });
+          });
         }
         this.requestState('detaching');
       // eslint-disable-next-line no-fallthrough
@@ -675,7 +730,7 @@ class RealtimeChannel extends EventEmitter {
             this.emit('update', change);
           }
         } else if (this.state === 'detaching') {
-          /* RTL5i: re-send DETACH and remain in the 'detaching' state */
+          /* RTL5k: ATTACHED received while detaching; re-send DETACH and remain in the 'detaching' state */
           this.checkPendingState();
         } else if (this.state === 'detached') {
           /* RTL5k: ATTACHED received while detached; send a new DETACH and remain in the 'detached' state */

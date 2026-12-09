@@ -802,78 +802,268 @@ describe('uts/realtime/unit/channels/channel_attach', function () {
    * RTL4h - Attach while detaching waits then attaches
    *
    * Calling attach while a detach is pending should wait for detach to
-   * complete and then perform the attach.
+   * complete and then perform the attach. The ATTACH must not be sent until
+   * the server's DETACHED has arrived; otherwise that DETACHED would be
+   * mistaken for a server-initiated detach of the new attach (RTL13).
    */
-  // UTS: realtime/unit/RTL4h/attach-while-detaching-1
-  it('RTL4h - attach while detaching waits then attaches', async function () {
-    const messagesFromClient: any[] = [];
-    let pendingDetachChannel: string | null = null;
+  describe('RTL4h - attach while detaching', function () {
+    // Connects a client whose server answers ATTACH immediately but holds back
+    // the DETACHED reply, so each test decides when the detach completes.
+    async function connectWithPendingDetach(channelName: string, opts: Record<string, unknown> = {}) {
+      const messagesFromClient: any[] = [];
+      const mock = new MockWebSocket({
+        onConnectionAttempt: (conn) => {
+          mock.active_connection = conn;
+          conn.respond_with_connected();
+        },
+        onMessageFromClient: (msg) => {
+          messagesFromClient.push({ ...msg });
+          if (msg.action === 10) {
+            // ATTACH
+            mock.active_connection!.send_to_client({ action: 11, channel: msg.channel, flags: 0 });
+          }
+          // DETACH: no reply, the test sends DETACHED when it wants the detach to finish
+        },
+      });
+      installMockWebSocket(mock.constructorFn);
 
-    const mock = new MockWebSocket({
-      onConnectionAttempt: (conn) => {
-        mock.active_connection = conn;
-        conn.respond_with_connected();
-      },
-      onMessageFromClient: (msg) => {
-        messagesFromClient.push({ ...msg });
-        if (msg.action === 10) {
-          // ATTACH
-          mock.active_connection!.send_to_client({
-            action: 11, // ATTACHED
-            channel: msg.channel,
-            flags: 0,
-          });
-        } else if (msg.action === 12) {
-          // DETACH — delay response
-          pendingDetachChannel = msg.channel;
-        }
-      },
+      const client = new Ably.Realtime({
+        key: 'appId.keyId:keySecret',
+        autoConnect: false,
+        useBinaryProtocol: false,
+        ...opts,
+      });
+      trackClient(client);
+      client.connect();
+      await new Promise<void>((resolve) => client.connection.once('connected', resolve));
+
+      const channel = client.channels.get(channelName);
+      const states: string[] = [];
+      channel.on((change: any) => states.push(change.current));
+      await channel.attach();
+      expect(channel.state).to.equal('attached');
+      return { client, channel, mock, messagesFromClient, states };
+    }
+
+    // Variant of connectWithPendingDetach for tests driven by the fake clock
+    async function connectWithPendingDetachFakeTimers(clock: any, channelName: string) {
+      const messagesFromClient: any[] = [];
+      const mock = new MockWebSocket({
+        onConnectionAttempt: (conn) => {
+          mock.active_connection = conn;
+          conn.respond_with_connected();
+        },
+        onMessageFromClient: (msg) => {
+          messagesFromClient.push({ ...msg });
+          if (msg.action === 10) {
+            mock.active_connection!.send_to_client({ action: 11, channel: msg.channel, flags: 0 });
+          }
+        },
+      });
+      installMockWebSocket(mock.constructorFn);
+      const client = new Ably.Realtime({
+        key: 'appId.keyId:keySecret',
+        autoConnect: false,
+        useBinaryProtocol: false,
+        realtimeRequestTimeout: 100,
+      });
+      trackClient(client);
+      client.connect();
+      for (let i = 0; i < 20; i++) {
+        clock.tick(0);
+        await flushAsync();
+      }
+      const channel = client.channels.get(channelName);
+      await channel.attach();
+      expect(channel.state).to.equal('attached');
+      return { client, channel, mock, messagesFromClient };
+    }
+
+    const actions = (messages: any[]) => messages.map((m) => m.action);
+
+    // UTS: realtime/unit/RTL4h/attach-while-detaching-1
+    it('waits for the DETACHED reply before sending ATTACH', async function () {
+      const { client, channel, mock, messagesFromClient, states } =
+        await connectWithPendingDetach('test-RTL4h-detaching');
+
+      const detachFuture = channel.detach();
+      expect(channel.state).to.equal('detaching');
+      const attachFuture = channel.attach();
+      await flushAsync();
+
+      // Nothing has changed while the detach is pending
+      expect(channel.state).to.equal('detaching');
+      expect(actions(messagesFromClient)).to.deep.equal([10, 12]); // ATTACH, DETACH
+
+      mock.active_connection!.send_to_client({ action: 13, channel: 'test-RTL4h-detaching' }); // DETACHED
+
+      // ably-js-specific (the spec allows the detach to settle as superseded): the detach resolves
+      // (it is not superseded) and then the attach completes
+      await detachFuture;
+      await attachFuture;
+
+      expect(channel.state).to.equal('attached');
+      expect(actions(messagesFromClient)).to.deep.equal([10, 12, 10]); // ATTACH, DETACH, ATTACH
+      expect(states).to.deep.equal(['attaching', 'attached', 'detaching', 'detached', 'attaching', 'attached']);
+      client.close();
     });
-    installMockWebSocket(mock.constructorFn);
 
-    const client = new Ably.Realtime({
-      key: 'appId.keyId:keySecret',
-      autoConnect: false,
-      useBinaryProtocol: false,
-    });
-    trackClient(client);
+    // ably-js-specific: not in the UTS spec
+    it('sends a single ATTACH for several attaches queued behind the detach', async function () {
+      const { client, channel, mock, messagesFromClient } = await connectWithPendingDetach('test-RTL4h-multi');
 
-    client.connect();
-    await new Promise<void>((resolve) => client.connection.once('connected', resolve));
+      const detachFuture = channel.detach();
+      // Call _attach directly so the number of callbacks per waiting attach can be counted;
+      // attach() would record the request like this before calling _attach
+      channel._requestedState = 'attached';
+      const callbackCounts = [0, 0, 0];
+      const callbackErrors: any[] = [];
+      callbackCounts.forEach((_, i) =>
+        channel._attach(false, null, (err: any) => {
+          callbackCounts[i]++;
+          callbackErrors.push(err);
+        }),
+      );
+      await flushAsync();
+      expect(actions(messagesFromClient)).to.deep.equal([10, 12]);
+      expect(callbackCounts).to.deep.equal([0, 0, 0]);
 
-    const channel = client.channels.get('test-RTL4h-detaching');
+      mock.active_connection!.send_to_client({ action: 13, channel: 'test-RTL4h-multi' });
+      await detachFuture;
+      await flushAsync();
 
-    // Attach first
-    await channel.attach();
-    expect(channel.state).to.equal('attached');
-
-    // Start detach (don't await — ably-js will reject it when attach supersedes)
-    const detachFuture = channel.detach().catch(() => {});
-
-    // Wait for channel to enter detaching
-    await new Promise<void>((resolve) => {
-      if (channel.state === 'detaching') return resolve();
-      channel.once('detaching', () => resolve());
-    });
-
-    // Start attach while detaching — ably-js supersedes the detach
-    const attachFuture = channel.attach();
-
-    // Send DETACHED response (detach completes on the wire)
-    mock.active_connection!.send_to_client({
-      action: 13, // DETACHED
-      channel: pendingDetachChannel!,
+      expect(channel.state).to.equal('attached');
+      expect(callbackCounts).to.deep.equal([1, 1, 1]); // each waiting attach completes exactly once
+      expect(callbackErrors.length).to.equal(3);
+      callbackErrors.forEach((err) => expect(err).to.not.be.ok); // and each one succeeds
+      expect(actions(messagesFromClient)).to.deep.equal([10, 12, 10]);
+      client.close();
     });
 
-    // Wait for both to complete
-    await detachFuture;
-    await attachFuture;
+    // ably-js-specific: not in the UTS spec
+    it('lets a later detach() win over a queued attach', async function () {
+      const { client, channel, mock, messagesFromClient } = await connectWithPendingDetach('test-RTL4h-redetach');
 
-    expect(channel.state).to.equal('attached');
-    // Should have: ATTACH, DETACH, ATTACH
-    const attachMessages = messagesFromClient.filter((m) => m.action === 10);
-    expect(attachMessages.length).to.equal(2);
-    client.close();
+      const detach1 = channel.detach();
+      const attachFuture = channel.attach();
+      const attachResult = attachFuture.then(
+        () => null,
+        (err: any) => err,
+      );
+      const detach2 = channel.detach();
+      await flushAsync();
+
+      mock.active_connection!.send_to_client({ action: 13, channel: 'test-RTL4h-redetach' });
+      await detach1;
+      await detach2;
+      const attachErr = await attachResult;
+
+      expect(attachErr).to.have.property('code', 90000);
+      expect(attachErr).to.have.property('statusCode', 409);
+      expect(channel.state).to.equal('detached');
+      expect(actions(messagesFromClient)).to.deep.equal([10, 12]); // no further ATTACH
+      client.close();
+    });
+
+    // ably-js-specific: not in the UTS spec
+    it('resolves the attach without a new ATTACH when the detach times out', async function () {
+      const clock = enableFakeTimers();
+      const { client, channel, messagesFromClient } = await connectWithPendingDetachFakeTimers(
+        clock,
+        'test-RTL4h-timeout',
+      );
+
+      const detachResult = channel.detach().then(
+        () => null,
+        (err: any) => err,
+      );
+      const attachFuture = channel.attach();
+      await flushAsync();
+      await clock.tickAsync(150); // past realtimeRequestTimeout; RTL5f returns the channel to attached
+
+      const detachErr = await detachResult;
+      expect(detachErr).to.have.property('code', 90007);
+      const result = await attachFuture; // already attached, so there is nothing to do (RTL4a)
+      expect(result).to.have.property('current', 'attached');
+      expect(channel.state).to.equal('attached');
+      expect(actions(messagesFromClient)).to.deep.equal([10, 12]);
+      client.close();
+    });
+
+    // ably-js-specific: not in the UTS spec
+    it('attaches after a failed channel ends the detach (RTL4g)', async function () {
+      const { client, channel, mock, messagesFromClient } = await connectWithPendingDetach('test-RTL4h-failed');
+
+      const detachResult = channel.detach().then(
+        () => null,
+        (err: any) => err,
+      );
+      const attachFuture = channel.attach();
+      await flushAsync();
+
+      mock.active_connection!.send_to_client({
+        action: 9, // ERROR
+        channel: 'test-RTL4h-failed',
+        error: { message: 'Channel error', code: 90002, statusCode: 500 },
+      });
+
+      expect(await detachResult).to.have.property('code', 90002);
+      await attachFuture;
+      expect(channel.state).to.equal('attached');
+      expect(actions(messagesFromClient)).to.deep.equal([10, 12, 10]);
+      client.close();
+    });
+
+    // ably-js-specific: not in the UTS spec
+    it('rejects the attach when the connection fails while waiting', async function () {
+      const { client, channel, mock, messagesFromClient } = await connectWithPendingDetach('test-RTL4h-connfail');
+
+      const detachResult = channel.detach().then(
+        () => null,
+        (err: any) => err,
+      );
+      const attachResult = channel.attach().then(
+        () => null,
+        (err: any) => err,
+      );
+      await flushAsync();
+
+      mock.active_connection!.send_to_client({
+        action: 9, // connection-level ERROR
+        error: { message: 'Connection failed', code: 80000, statusCode: 400 },
+      });
+
+      expect(await attachResult).to.have.property('code', 80000);
+      await detachResult;
+      expect(client.connection.state).to.equal('failed');
+      expect(channel.state).to.equal('failed');
+      expect(actions(messagesFromClient)).to.deep.equal([10, 12]);
+    });
+
+    // ably-js-specific: not in the UTS spec
+    it('keeps waiting across a transport disconnect, then attaches after the detach completes', async function () {
+      const { client, channel, mock, messagesFromClient } = await connectWithPendingDetach('test-RTL4h-disconnect', {
+        disconnectedRetryTimeout: 50,
+      });
+
+      const detachFuture = channel.detach();
+      const attachFuture = channel.attach();
+      await flushAsync();
+
+      // Transport drops; the client reconnects and re-sends the pending DETACH (this time the server answers)
+      mock.active_connection!.simulate_disconnect();
+      await new Promise<void>((resolve) => client.connection.once('connected', resolve));
+      await flushAsync();
+      expect(actions(messagesFromClient).filter((a) => a === 12).length).to.equal(2);
+      expect(actions(messagesFromClient).filter((a) => a === 10).length).to.equal(1);
+
+      mock.active_connection!.send_to_client({ action: 13, channel: 'test-RTL4h-disconnect' });
+      await detachFuture;
+      await attachFuture;
+      expect(channel.state).to.equal('attached');
+      expect(actions(messagesFromClient).filter((a) => a === 10).length).to.equal(2);
+      client.close();
+    });
   });
 
   /**

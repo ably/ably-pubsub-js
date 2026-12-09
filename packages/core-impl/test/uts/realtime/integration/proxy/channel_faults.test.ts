@@ -1,8 +1,11 @@
 /**
  * UTS Proxy Integration: Channel Fault Tests
  *
- * Spec points: RTL4f, RTL5f, RTL13a, RTL14
+ * Spec points: RTL4f, RTL4h, RTL5f, RTL5i, RTL13a, RTL14
  * Source: specification/uts/realtime/integration/proxy/channel_faults.md
+ *
+ * Tests beyond the UTS spec (ably-js-specific):
+ * - RTL4h / RTL5i - attach/detach requests interleaved with a pending attach
  */
 
 import { expect } from 'chai';
@@ -176,6 +179,156 @@ describe('uts/realtime/integration/proxy/channel_faults', function () {
     for (const frame of attachFrames) {
       expect(frame.ruleMatched).to.not.be.null;
     }
+
+    await closeAndWait(client);
+  });
+
+  /**
+   * RTL4h / RTL5i -- attach, detach, attach
+   *
+   * The detach is issued while the first ATTACH is pending, so it waits for the
+   * attach (RTL5i) and is then superseded by the second attach. No DETACH may
+   * reach the server: its DETACHED reply would arrive while the channel is
+   * attaching and be mistaken for a server-initiated detach (RTL13).
+   *
+   * Source: ably-js-specific (not in the UTS spec)
+   */
+  // ably-js-specific: not in the UTS spec
+  it('RTL5i - attach, detach, attach sends no DETACH and never suspends the channel', async function () {
+    const channelName = uniqueChannelName('test-RTL5i-adda');
+
+    // Clean passthrough: the proxy only records the frames
+    session = await createProxySession({ rules: [] });
+
+    const { keyName, keySecret } = getKeyParts(getApiKey());
+    const client = new Ably.Realtime({
+      authCallback: (_params: any, cb: any) => {
+        cb(null, generateJWT({ keyName, keySecret }));
+      },
+      endpoint: 'localhost',
+      port: session.proxyPort,
+      tls: false,
+      useBinaryProtocol: false,
+      autoConnect: false,
+    } as any);
+    trackClient(client);
+
+    const channel = client.channels.get(channelName);
+    const channelStateChanges: string[] = [];
+    channel.on((change: any) => {
+      channelStateChanges.push(change.current);
+    });
+
+    client.connect();
+    await waitForState(client, 'connected', 15000);
+
+    const settle = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (err: any) => err,
+      );
+    const attach1 = settle(channel.attach());
+    const detach = settle(channel.detach());
+    const attach3 = settle(channel.attach());
+    const [attach1Err, detachErr, attach3Err]: any[] = await Promise.all([attach1, detach, attach3]);
+
+    // Leave time for a stale DETACHED to arrive, had a DETACH been sent
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    // No suspended state and no DETACH frame
+    expect(channelStateChanges).to.not.include('suspended');
+    const log = await session.getLog();
+    const frames = log
+      .filter(
+        (e: any) => e.type === 'ws_frame' && e.direction === 'client_to_server' && e.message?.channel === channelName,
+      )
+      .map((e: any) => e.message.action);
+    expect(frames).to.not.include(12);
+    expect(frames).to.deep.equal([10]); // ATTACH only
+
+    expect(attach1Err).to.equal(null);
+    expect(attach3Err).to.equal(null);
+    expect(detachErr).to.have.property('code', 90000);
+    expect(detachErr).to.have.property('statusCode', 409);
+    expect(channel.state).to.equal('attached');
+    expect(channelStateChanges).to.not.include('detaching');
+
+    await closeAndWait(client);
+  });
+
+  /**
+   * RTL5i -- detach while attaching sends DETACH only after ATTACHED
+   *
+   * The proxy delays the server's ATTACHED so the detach() call is certain to
+   * land while the attach is pending.
+   *
+   * Source: ably-js-specific (not in the UTS spec)
+   */
+  // ably-js-specific: not in the UTS spec
+  it('RTL5i - detach while attaching sends DETACH only after ATTACHED', async function () {
+    const channelName = uniqueChannelName('test-RTL5i-ad');
+
+    session = await createProxySession({
+      rules: [
+        {
+          match: { type: 'ws_frame_to_client', action: 'ATTACHED', channel: channelName },
+          action: { type: 'delay', delayMs: 3000 },
+          times: 1,
+          comment: 'RTL5i: Delay ATTACHED so the detach is requested while attaching',
+        },
+      ],
+    });
+
+    const { keyName, keySecret } = getKeyParts(getApiKey());
+    const client = new Ably.Realtime({
+      authCallback: (_params: any, cb: any) => {
+        cb(null, generateJWT({ keyName, keySecret }));
+      },
+      endpoint: 'localhost',
+      port: session.proxyPort,
+      tls: false,
+      useBinaryProtocol: false,
+      autoConnect: false,
+    } as any);
+    trackClient(client);
+
+    const channel = client.channels.get(channelName);
+    const channelStateChanges: string[] = [];
+    channel.on((change: any) => {
+      channelStateChanges.push(change.current);
+    });
+
+    client.connect();
+    await waitForState(client, 'connected', 15000);
+
+    const attachPromise = channel.attach();
+    await waitForChannelState(channel, 'attaching', 5000);
+    const detachPromise = channel.detach();
+
+    // Once the ATTACH has reached the proxy, and while the ATTACHED is still delayed,
+    // nothing but the ATTACH has been sent
+    const channelFrames = async () =>
+      (await session!.getLog())
+        .filter(
+          (e: any) => e.type === 'ws_frame' && e.direction === 'client_to_server' && e.message?.channel === channelName,
+        )
+        .map((e: any) => e.message.action);
+    await pollUntil(async () => (await channelFrames()).includes(10), { interval: 50, timeout: 5000 });
+    expect(channel.state).to.equal('attaching');
+    expect(await channelFrames()).to.deep.equal([10]);
+
+    await attachPromise;
+    await detachPromise;
+    expect(channel.state).to.equal('detached');
+    expect(channelStateChanges).to.deep.equal(['attaching', 'attached', 'detaching', 'detached']);
+
+    const log = await session.getLog();
+    const frames = log
+      .filter(
+        (e: any) => e.type === 'ws_frame' && e.direction === 'client_to_server' && e.message?.channel === channelName,
+      )
+      .map((e: any) => e.message.action);
+    expect(frames).to.deep.equal([10, 12]); // ATTACH, DETACH
 
     await closeAndWait(client);
   });

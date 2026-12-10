@@ -45,3 +45,11 @@ jobs:
         run: npm run test:temporal:integration
         env:
           CI: true
+      - name: Run UTS-derived tests
+        run: npm run test:temporal:uts
+        env:
+          CI: true
+      - name: Run UTS-derived integration tests
+        run: npm run test:temporal:uts:integration
+        env:
+          CI: true

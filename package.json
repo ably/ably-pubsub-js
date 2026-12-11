@@ -116,6 +116,8 @@
     "test:temporal:unit": "npm run build:packages && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs 'packages/core-impl/test/temporal/unit/**/*.test.ts'",
     "test:temporal:workflow": "npm run build:packages && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs --timeout 180000 'packages/core-impl/test/temporal/workflow/**/*.test.ts'",
     "test:temporal:integration": "npm run build:packages && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs --timeout 180000 'packages/core-impl/test/temporal/integration/**/*.test.ts'",
+    "test:temporal:uts": "npm run build:packages && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs --timeout 180000 --ignore 'packages/core-impl/test/temporal/uts/integration/**' 'packages/core-impl/test/temporal/uts/**/*.test.ts'",
+    "test:temporal:uts:integration": "npm run build:packages && TSX_TSCONFIG_PATH=packages/core-impl/test/uts/tsconfig.json mocha --no-config --exit --require tsx/cjs --timeout 180000 'packages/core-impl/test/temporal/uts/integration/**/*.test.ts'",
     "typecheck:temporal": "tsc --noEmit -p packages/core-impl/test/temporal/tsconfig.json",
     "concat": "grunt concat",
     "build": "grunt build",

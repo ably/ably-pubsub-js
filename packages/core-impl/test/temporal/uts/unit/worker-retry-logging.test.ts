@@ -88,9 +88,13 @@ describe('uts/temporal/unit/worker_retry_logging', function () {
   // UTS: temporal/unit/TMPW7e/no-warning-0
   it('TMPW7e - other activities do not warn', async function () {
     restoreAll();
-    const { client } = mockAbly((req) => req.respond_with(200, req.method.toUpperCase() === 'GET' ? [] : {}), {
-      liveObjects: true,
-    });
+    const { client } = mockAbly(
+      (req) => {
+        const method = req.method.toUpperCase();
+        req.respond_with(200, method === 'PUT' ? { id: 'd1' } : method === 'GET' ? [] : {});
+      },
+      { liveObjects: true },
+    );
     activities = createActivities(client);
     const cases: [keyof typeof activities, unknown][] = [
       ['ably.channel.history', { channel: 'chat' }],

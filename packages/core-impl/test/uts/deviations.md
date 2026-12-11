@@ -152,7 +152,7 @@ The wire protocol uses numeric operation actions and JSON-stringified `json`/`in
 
 ### channel_pool: harness and timer conventions (not behavioral deviations)
 
-The UTS harness constructs the pool through an SDK-internal client factory; in ably-js that is the `DefaultRealtimeChannelPool` constructor. The pool's failed-client reconnect uses the global `setTimeout`, which the suite's fake clock (it patches `Platform.Config`) does not reach, so the tests that the UTS writes with `ADVANCE_TIME(failedRetryTimeout)` use a short real `failedRetryTimeout` and `pollUntil`, the "short timeouts" fallback of `docs/writing-test-specs.md`.
+The UTS harness constructs the pool through an SDK-internal client factory; in ably-js that is the `DefaultRealtimeChannelPool` constructor. The pool's failed-client reconnect uses the global `setTimeout`, which the suite's fake clock (it patches `Platform.Config`) does not reach, so the tests that the UTS writes with `ADVANCE_TIME(failedRetryTimeout)` use a short real `failedRetryTimeout` and `pollUntil`, the "short timeouts" fallback of `docs/writing-test-specs.md`. For the same reason, `pendingReconnects` (the harness's `pending_reconnects`) reads the pool's own per-client `failedRetryTimer` rather than a fake clock's pending timers. `RCP10b/reconnect-skipped-1` uses a longer `failedRetryTimeout` (300 ms) than the other timer tests, so that the reconnect cannot fall due before the test reads its baseline attempt count; at 50 ms it did, and the test then passed for a pool that skipped RCP10b's state check.
 
 ---
 

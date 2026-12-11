@@ -25,6 +25,7 @@ import {
   expectThrow,
   ERROR,
   FATAL_ERROR,
+  pendingReconnects,
 } from '../helpers/pool_harness';
 
 describe('uts/channel_pool/unit/pool_lifecycle', function () {
@@ -226,12 +227,16 @@ describe('uts/channel_pool/unit/pool_lifecycle', function () {
     await harness.pool.open();
     await failClient(harness, 0);
 
+    const pendingBeforeClose = pendingReconnects(harness);
     const attempts = harness.attempts.length;
     await harness.pool.close();
+    const pendingAfterClose = pendingReconnects(harness);
     // ADVANCE_TIME(5000) in the UTS: wait out the short failedRetryTimeout several times over.
     await new Promise((resolve) => setTimeout(resolve, 150));
     await flushAsync();
 
+    expect(pendingBeforeClose).to.equal(1);
+    expect(pendingAfterClose).to.equal(0);
     expect(harness.attempts.length).to.equal(attempts);
   });
 

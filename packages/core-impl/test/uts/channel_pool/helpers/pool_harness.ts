@@ -181,6 +181,16 @@ export async function reconnectClient(harness: Harness, i: number): Promise<void
   await pollUntil(() => harness.clients[i].connection.state === 'connected');
 }
 
+/**
+ * The number of reconnects the pool has scheduled and neither run nor cancelled. The pool schedules them with
+ * the global setTimeout, which the suite's fake clock does not reach, so this reads the pool's own record of
+ * them, as pool_harness.md allows.
+ */
+export function pendingReconnects(harness: Harness): number {
+  const clients: { failedRetryTimer: unknown }[] = (harness.pool as any).clients;
+  return clients.filter((client) => client.failedRetryTimer !== null).length;
+}
+
 export function hasChannel(client: any, channelName: string): boolean {
   return Object.prototype.hasOwnProperty.call(client.channels.all, channelName);
 }

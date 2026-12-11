@@ -23,6 +23,7 @@ import {
   reconnectClient,
   hasChannel,
   expectRejection,
+  pendingReconnects,
 } from '../helpers/pool_harness';
 
 describe('uts/channel_pool/unit/client_resolution', function () {
@@ -136,15 +137,17 @@ describe('uts/channel_pool/unit/client_resolution', function () {
     expect([...clientsFor(harness, 'a'), ...clientsFor(harness, 'b')].sort()).to.deep.equal([0, 1]);
   });
 
-  // UTS: channel_pool/unit/RCP9g/failed-client-error-reason-0
-  it('RCP9g - an operation on a failed client fails with its errorReason', async function () {
+  // UTS: channel_pool/unit/RCP9g/failed-client-fails-as-publish-0
+  it('RCP9g - an operation on a failed client fails as RealtimeChannel#publish does', async function () {
     const harness = setupPool({ size: 1, failedRetryTimeout: 60000 });
     await harness.pool.open();
     await failClient(harness, 0);
 
     const error = await expectRejection(harness.pool.get('chat').publish('e', 'd'));
+    const channelError = await expectRejection(harness.clients[0].channels.get('other').publish('e', 'd'));
 
-    expect(error.code).to.equal(40101);
+    expect(error.code).to.equal(channelError.code);
+    expect(error.statusCode).to.equal(channelError.statusCode);
     expect(clientsFor(harness, 'chat')).to.deep.equal([]);
   });
 
@@ -202,17 +205,23 @@ describe('uts/channel_pool/unit/client_resolution', function () {
 
   // UTS: channel_pool/unit/RCP10b/reconnect-skipped-1
   it('RCP10b - a due reconnect takes no action if the client is no longer failed', async function () {
-    const harness = setupPool({ size: 1, failedRetryTimeout: 50 });
+    const harness = setupPool({ size: 1, failedRetryTimeout: 300 });
     await harness.pool.open();
     await failClient(harness, 0);
     await reconnectClient(harness, 0);
+    await disconnectClient(harness, 0);
+    await flushAsync();
     const attempts = attemptsOf(harness, 0);
 
-    // ADVANCE_TIME(1000) in the UTS: wait out the short failedRetryTimeout.
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // ADVANCE_TIME(1000) in the UTS: wait out the short failedRetryTimeout. It is longer here than in the
+    // other tests so that the reconnect cannot fall due before `attempts` is read, which would let a pool
+    // that skips the state check pass. The client's own disconnectedRetryTimeout is far longer again, so
+    // it makes no attempt of its own meanwhile.
+    expect(pendingReconnects(harness)).to.equal(1);
+    await new Promise((resolve) => setTimeout(resolve, 400));
     await flushAsync();
 
     expect(attemptsOf(harness, 0)).to.equal(attempts);
-    expect(harness.clients[0].connection.state).to.equal('connected');
+    expect(harness.clients[0].connection.state).to.equal('disconnected');
   });
 });

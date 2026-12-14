@@ -1,178 +1,282 @@
-![Ably Chat Header](/images/JavaScriptSDK-github.png)
-[![npm version](https://img.shields.io/npm/v/@ably/pubsub-device.svg?style=flat)](https://www.npmjs.com/package/@ably/pubsub-device)
-[![License](https://badgen.net/github/license/ably/ably-pubsub-js)](https://github.com/ably/ably-pubsub-js/blob/main/LICENSE)
+![Ably Pub/Sub JavaScript Header](https://raw.githubusercontent.com/ably/ably-pubsub-js/main/images/JavaScriptSDK-github.png)
 
----
+[![npm: @ably/pubsub-server](https://img.shields.io/npm/v/@ably/pubsub-server?label=%40ably%2Fpubsub-server)](https://www.npmjs.com/package/@ably/pubsub-server)
+[![npm: @ably/pubsub-device](https://img.shields.io/npm/v/@ably/pubsub-device?label=%40ably%2Fpubsub-device)](https://www.npmjs.com/package/@ably/pubsub-device)
+[![License](https://badgen.net/github/license/ably/ably-pubsub-js)](https://github.com/ably/ably-pubsub-js/blob/main/LICENSE)
 
 # Ably Pub/Sub JavaScript SDK
 
-Build any realtime experience using Ably’s Pub/Sub JavaScript SDK. Supported on all popular platforms and frameworks, including Node, React, and Web Workers.
+The JavaScript and TypeScript SDK for [Ably Pub/Sub](https://ably.com/docs/basics): publish and
+subscribe to channels, and use message history, presence, push notifications and LiveObjects, from
+servers and from applications on end-user devices.
 
-Ably Pub/Sub provides flexible APIs that deliver features such as pub-sub messaging, message history, presence, and push notifications. Utilizing Ably’s realtime messaging platform, applications benefit from its highly performant, reliable, and scalable infrastructure.
+## Overview
 
-Ably LiveObjects is also available as a Pub/Sub JavaScript SDK plugin. You can use LiveObjects to synchronize application state across your clients at scale.
+The SDK is published as two npm packages, one for each side of the connection. You choose the
+package by where your code runs, and create your client with that package's factory functions.
 
-Find out more:
+| Package                                                                    | Use it for                                                                                      | Entry point                                |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| [`@ably/pubsub-server`](https://www.npmjs.com/package/@ably/pubsub-server) | Node.js servers, containers, serverless functions and other infrastructure you operate          | `createRealtimeClient`, `createHttpClient` |
+| [`@ably/pubsub-device`](https://www.npmjs.com/package/@ably/pubsub-device) | Applications on end-user devices: browsers, React Native, Electron, and mobile and desktop apps | `createClient`                             |
 
-- [Ably Pub/Sub docs](https://ably.com/docs/basics)
-- [Ably Pub/Sub Examples](https://ably.com/examples?product=pubsub)
+## Requirements
 
----
-
-## Getting started
-
-Everything you need to get started with Ably:
-
-- [Getting started with Pub/Sub in JavaScript](https://ably.com/docs/getting-started/javascript)
-- [Getting started with Pub/Sub in React](https://ably.com/docs/getting-started/react)
-- [Getting started with LiveObjects in JavaScript](https://ably.com/docs/liveobjects/quickstart)
-
----
-
-## Supported platforms
-
-Ably aims to support a wide range of platforms and all current browser versions, including Chrome, Firefox, Safari, Microsoft Edge, and other modern browsers. If you experience any compatibility issues, open an issue in the repository or contact [Ably support](https://ably.com/support).
-
-The following platforms are supported:
-
-| Platform    | Support                                                                                         |
-| ----------- | ----------------------------------------------------------------------------------------------- |
-| JavaScript  | ES2020                                                                                          |
-| Node.js     | See `engines` in [package.json](https://github.com/ably/ably-pubsub-js/blob/main/package.json). |
-| React       | >=16.8.x                                                                                        |
-| TypeScript  | Type definitions are included in the package.                                                   |
-| Web Workers | Browser bundle and [modular](#modular-variant) support.                                         |
-
-> [!NOTE]
-> Versions 1.2.x of the SDK support Internet Explorer >=9 and other older browsers, as well as Node.js >=8.17.
-
-> [!IMPORTANT]
-> SDK versions < 1.2.36 will be [deprecated](https://ably.com/docs/platform/deprecate/protocol-v1) from November 1, 2025.
-
----
+Node.js 22 or later, or a browser, Web Worker or other JavaScript runtime that supports ES2020 (React
+16.8 or later for the React hooks).
 
 ## Installation
 
-The SDK ships as two packages. Which one you install depends on **where your code runs**, not on which features you need — both give you the same API.
+Install the package for the side your code runs on. A project with a frontend and a backend installs
+one in each. Both packages offer the same API and include TypeScript type definitions.
 
-| Your code runs on                                                                | Install                                                                    |
-| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| An end user's device: a browser, React Native, Electron, a mobile or desktop app | [`@ably/pubsub-device`](https://www.npmjs.com/package/@ably/pubsub-device) |
-| Infrastructure you operate: a Node.js server, a container, a serverless function | [`@ably/pubsub-server`](https://www.npmjs.com/package/@ably/pubsub-server) |
+Choose by who owns the runtime. Device traffic counts toward your account's monthly active users
+and the per-client-ID concurrency limit; server traffic is exempt from both. Declaring the server
+side from a device claims an exemption it is not entitled to.
+
+### Server
 
 ```sh
-npm install @ably/pubsub-device    # in an app that runs on your users' devices
-npm install @ably/pubsub-server    # in a backend service that you operate
+npm install @ably/pubsub-server
 ```
 
-Choosing between them tells Ably which side of the connection a client is on. That matters for more than tidiness: traffic declared as a device counts toward your account's monthly active users and is subject to the per-client-ID concurrency limit, while traffic declared as a server is exempt from both. Choose by who owns the runtime, never by which side is cheaper to declare — declaring the server side from a device claims an exemption it is not entitled to.
+### Device
 
-The rest of this README uses `@ably/pubsub-device` in its examples. Every one of them works identically with `@ably/pubsub-server`; only the import changes.
+```sh
+npm install @ably/pubsub-device
+```
 
-You can also source the SDK directly in your HTML. (This url will point to the latest version of v3 of the SDK, the current major version, avoiding breaking changes per semver.)
+### CDN
+
+To load the device package in a web page without a bundler, use the CDN bundle. The `-3` URL
+always serves the latest 3.x release. The bundle exposes the global `AblyPubSub`:
 
 ```html
 <script src="https://cdn.ably.com/lib/ably.min-3.js"></script>
 <script>
-  const realtimeClient = AblyPubSub.createClient({ key: 'your-ably-api-key', clientId: 'me' });
+  const client = AblyPubSub.createClient({ authUrl: '/ably-auth', clientId: 'me' });
 </script>
 ```
 
-The CDN bundle exposes the SDK as the global `AblyPubSub`.
+The CDN bundle is the `@ably/pubsub-device` build, so its clients declare the device side.
 
-Like the client from `@ably/pubsub-device`, the CDN bundle has most of its logs below error level stripped. To see every log, load `ably.debug.min` in place of `ably.min` in the URL. It is the same bundle, built with full logging, and exposes the same `AblyPubSub` global.
+## Quick start
 
-> [!NOTE]
-> The CDN bundle is the `@ably/pubsub-device` build, so the clients it creates declare the device side. To declare the server side, install `@ably/pubsub-server` instead.
+### Server
 
-## Usage
-
-The following code connects to Ably's realtime messaging service, subscribes to a channel to receive messages, and publishes a test message to that same channel.
+Use an API key on a server. The samples read it from the `ABLY_API_KEY` environment variable; set it
+to an API key from your [Ably dashboard](https://ably.com/accounts/any/apps/any/app_keys). The
+samples are ES modules that use top-level `await`. The following code connects, subscribes to a
+channel, publishes a message to it and logs the message when it arrives.
 
 ```javascript
-import { createClient } from '@ably/pubsub-device';
+import { createRealtimeClient } from '@ably/pubsub-server';
 
-// Initialize an Ably Realtime client that declares the device side
-const realtimeClient = createClient({ key: 'your-ably-api-key', clientId: 'me' });
+const ablyApiKey = process.env.ABLY_API_KEY;
+const client = createRealtimeClient({ key: ablyApiKey });
 
-// Wait for connection to be established
-await realtimeClient.connection.once('connected');
-console.log('Connected to Ably');
-
-// Get a reference to the 'test-channel' channel
-const channel = realtimeClient.channels.get('test-channel');
-
-// Subscribe to all messages published to this channel
+// subscribe() attaches the channel and resolves once it is attached.
+const channel = client.channels.get('test-channel');
 await channel.subscribe((message) => {
-  console.log(`Received message: ${message.data}`);
+  console.log(`Received: ${message.data}`);
 });
-
-// Publish a test message to the channel
 await channel.publish('test-event', 'hello world');
 ```
 
-For a stateless client that talks to Ably over HTTP, use `createHttpClient` from `@ably/pubsub-server`. That client is for infrastructure you operate: `@ably/pubsub-device` offers no HTTP client, because the realtime client covers what a device needs from Ably's REST API.
+To publish over HTTP without a realtime connection, create an HTTP client instead:
 
 ```javascript
 import { createHttpClient } from '@ably/pubsub-server';
 
-const httpClient = createHttpClient({ key: 'your-ably-api-key' });
+const ablyApiKey = process.env.ABLY_API_KEY;
+const client = createHttpClient({ key: ablyApiKey });
+await client.channels.get('test-channel').publish('test-event', 'hello world');
 ```
+
+> [!IMPORTANT]
+> Server clients must authenticate with an API key. To use a token instead, see [Server clients and token authentication](https://ably.com/docs/auth/token#server-token-auth).
+
+The following [Express](https://expressjs.com/) endpoint issues token requests. Devices set
+`authUrl` to its URL, for example `https://your-server.example.com/ably-auth`:
+
+```javascript
+import express from 'express';
+import { createHttpClient } from '@ably/pubsub-server';
+
+const ablyApiKey = process.env.ABLY_API_KEY;
+const client = createHttpClient({ key: ablyApiKey });
+const app = express();
+
+app.get('/ably-auth', async (req, res, next) => {
+  try {
+    // Authenticate the caller first. Grant only the operations this user needs.
+    const userId = 'me'; // the signed-in user's ID, from your session
+    const tokenRequest = await client.auth.createTokenRequest({
+      clientId: userId,
+      // Without a capability, the token gets all of the API key's capabilities.
+      capability: { 'test-channel': ['publish', 'subscribe', 'history'] },
+    });
+    res.json(tokenRequest);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.listen(8080);
+```
+
+See [token authentication](https://ably.com/docs/auth/token) for how devices use it.
+
+### Device
+
+Authenticate a device with tokens issued by your own server, such as the endpoint above, through
+`authUrl` or `authCallback`. Never embed an API key in an application that runs on an end-user
+device. In a browser served by the same server, `authUrl` can be a path such as `/ably-auth`. Set
+`clientId`: on an account billed by monthly active users, a device connection without one is
+rejected.
+
+```javascript
+import { createClient } from '@ably/pubsub-device';
+
+const client = createClient({
+  authUrl: 'https://your-server.example.com/ably-auth',
+  clientId: 'me',
+});
+
+// The client connects automatically. subscribe() attaches the channel.
+const channel = client.channels.get('test-channel');
+await channel.subscribe((message) => {
+  console.log(`Received: ${message.data}`);
+});
+await channel.publish('test-event', 'hello world');
+```
+
+To get tokens from your own code instead of a URL, set `authCallback`. It calls back with a token
+string, a `TokenRequest`, a `TokenDetails` or an Ably JWT.
+
+The device package has no HTTP client. The realtime client covers what a device needs from Ably's
+REST API, including `channel.history()`, `request()`, `stats()` and `time()`.
+
+## Migrating from 2.x
+
+Version 3.0 replaces the `ably` package with a server package and a device package, and creates
+clients with factory functions.
+
+|                 | 2.x                            | 3.x                                                                                                                                    |
+| --------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Package         | `ably`                         | `@ably/pubsub-server` or `@ably/pubsub-device`                                                                                         |
+| Import          | `import * as Ably from 'ably'` | `import { createRealtimeClient, createHttpClient } from '@ably/pubsub-server'` or `import { createClient } from '@ably/pubsub-device'` |
+| Realtime client | `new Ably.Realtime(options)`   | `createRealtimeClient(options)` (server) or `createClient(options)` (device)                                                           |
+| HTTP client     | `new Ably.Rest(options)`       | `createHttpClient(options)` (server only)                                                                                              |
+| CDN bundle      | `ably.min-2.js`, global `Ably` | `ably.min-3.js`, global `AblyPubSub`                                                                                                   |
+
+See the [migration guide](https://github.com/ably/ably-pubsub-js/blob/main/docs/migration-guides/v3/lib.md)
+for all other changes.
+
+## Common configuration
+
+Every factory except the modular one takes a `ClientOptions` object, an API key or a token string.
+
+### Endpoint
+
+`endpoint` selects the Ably host for HTTP requests and the realtime connection. It replaces the 2.x
+`environment`, `restHost` and `realtimeHost` options, which 3.x silently ignores.
+
+```javascript
+const ablyApiKey = process.env.ABLY_API_KEY;
+const client = createRealtimeClient({ key: ablyApiKey, endpoint: 'nonprod:sandbox' });
+```
+
+- Never put a port in `endpoint`: `localhost:8080` is not a hostname and does not resolve.
+- Set the port with `tlsPort`, or with `port` when TLS is off (`tls: false`).
+
+See [Replace `environment`, `restHost` and `realtimeHost` with `endpoint`](https://github.com/ably/ably-pubsub-js/blob/main/docs/migration-guides/v3/lib.md#endpoint)
+for how the old options map to `endpoint`.
+
+### Logging
+
+Set `logLevel` to 0 (no logs), 1 (errors, the default), 2 (also connection and channel state
+changes), 3 (high-level debug output) or 4 (full debug output). Log lines go to the console
+unless you set a `logHandler`:
+
+```javascript
+const ablyApiKey = process.env.ABLY_API_KEY;
+const client = createRealtimeClient({
+  key: ablyApiKey,
+  logLevel: 4,
+  logHandler: (msg, level) => console.error(`[${level}] ${msg}`),
+});
+```
+
+On the web and React Native, `@ably/pubsub-device`, its modular variant and the CDN bundle strip
+most logs below error level, so a higher `logLevel` shows only part of what the client does. For
+every log, import `createClient` from `@ably/pubsub-device/debug`, or load `ably.debug.min-3.js`
+from the CDN in place of `ably.min-3.js`. On Node.js, and in `@ably/pubsub-server`, every log is
+kept.
 
 ## Modular variant
 
-The Pub/Sub SDK has a modular (tree-shakable) variant to build with a small bundle sizes.
-
-<details>
-<summary>Modular variant details.</summary>
-
-Aimed at those who are concerned about their app's bundle size, the modular variant of the library allows you to create a client which has only the functionality that you choose. Unused functionality can then be tree-shaken by your module bundler.
-
-The modular variant of the library provides:
-
-- A `createClient` factory, which builds a client declaring the device side;
-- various plugins that add functionality to that client, such as `Http`, `RealtimePresence`, etc.
-
-To use this variant of the library, import `createClient` from `@ably/pubsub-device/modular`, along with the plugins that you wish to use. Then, pass these plugins in the client options as shown in the example below:
+`@ably/pubsub-device/modular` creates a tree-shakable client that includes only the plugins you
+pass, so your bundler can drop the rest. It is ESM only, and its `createClient` takes an options
+object only:
 
 ```javascript
 import { createClient, WebSocketTransport, FetchRequest, RealtimePresence } from '@ably/pubsub-device/modular';
 
 const client = createClient({
-  key: 'YOUR_ABLY_API_KEY', // Replace with a real key from the Ably dashboard
-  plugins: {
-    WebSocketTransport,
-    FetchRequest,
-    RealtimePresence,
-  },
+  authUrl: '/ably-auth',
+  clientId: 'me',
+  plugins: { WebSocketTransport, FetchRequest, RealtimePresence },
 });
 ```
 
-The modular subpath is ESM only, so it cannot be `require`d. It declares the device side exactly as the root `createClient` does; unlike the root factory it takes only an options object, because a modular client is unusable without the plugins that `plugins` carries.
+- Pass at least one HTTP request plugin (`FetchRequest` or `XHRRequest`) and one realtime
+  transport (`WebSocketTransport` or `XHRPolling`).
+- Other plugins, such as `Http`, `RealtimePresence`, `MsgPack` and `MessageStream`, add features.
+  A feature whose plugin you did not pass fails at runtime when used.
+- The client is the same `PubSubClient` as the default variant, so you can develop with the
+  default variant and switch when you optimize your bundle size.
+- It logs only errors and a few network events. For more logging, use `@ably/pubsub-device/debug`.
 
-You must provide:
+See the [modular variant reference](https://sdk.ably.com/builds/ably/ably-pubsub-js/main/typedoc/modules/modular.html).
 
-- At least one HTTP request implementation; that is, one of `FetchRequest` or `XHRRequest`;
-- At least one realtime transport implementation; that is, one of `WebSocketTransport` or `XHRPolling`.
+## React hooks
 
-The client `createClient` returns here is a `PubSubClient`, the same type the root `createClient` returns, with the API described in the rest of this `README`. Functionality whose plugin you did not pass fails at runtime when used. This means that you can develop an application using the default variant of the SDK and switch to the modular version when you wish to optimize your bundle size.
+`@ably/pubsub-device/react` provides the `PubSubClientProvider` and `ChannelProvider` components
+and hooks such as `useChannel` and `usePresence`. They need React 16.8 or later; `useObject`, from
+`@ably/pubsub-device/liveobjects/react`, needs React 18 or later. See the
+[React hooks documentation](https://github.com/ably/ably-pubsub-js/blob/main/docs/react.md).
 
-In order to further reduce bundle size, the modular variant of the SDK performs less logging than the default variant. It only logs:
+## Live Objects
 
-- Messages that have a `logLevel` of 1 (that is, errors)
-- A small number of other network events
+[Ably LiveObjects](https://ably.com/docs/liveobjects) ships as a plugin in both packages:
+`@ably/pubsub-server/liveobjects` and `@ably/pubsub-device/liveobjects`. Pass it in `plugins`, and
+attach the channel with the `object_subscribe` and `object_publish` modes to use objects on it. The
+token's capability must include `object-subscribe` and `object-publish` for the channel:
 
-If you require more verbose logging, use the default variant of the SDK.
+```javascript
+import { createClient } from '@ably/pubsub-device';
+import { LiveObjects } from '@ably/pubsub-device/liveobjects';
 
-For more information view the [TypeDoc references](https://sdk.ably.com/builds/ably/ably-pubsub-js/main/typedoc/modules/modular.html).
+const client = createClient({
+  authUrl: 'https://your-server.example.com/ably-auth',
+  clientId: 'me',
+  plugins: { LiveObjects },
+});
 
-</details>
+const channel = client.channels.get('test-channel', { modes: ['object_subscribe', 'object_publish'] });
+const root = await channel.object.get();
+```
 
----
+See the [LiveObjects quickstart](https://ably.com/docs/liveobjects/quickstart).
 
 ## Temporal
 
-`@ably/pubsub-server` includes a [Temporal](https://temporal.io/) plugin for calling the Ably REST API from workflow code, for example to publish status updates and final replies from an agent workflow. Each call runs as a Temporal activity on your worker, so workflow code stays deterministic and Temporal retries failed calls. Published messages get deterministic IDs, so Ably deduplicates a retried publish.
+`@ably/pubsub-server` includes a [Temporal](https://temporal.io/) plugin for calling the Ably REST
+API from workflow code, for example to publish status updates and final replies from an agent
+workflow. Each call runs as a Temporal activity on your worker, so workflow code stays
+deterministic and Temporal retries failed calls. Published messages get deterministic IDs, so Ably
+deduplicates a retried publish.
 
 Register the plugin on your worker:
 
@@ -180,9 +284,10 @@ Register the plugin on your worker:
 import { Worker } from '@temporalio/worker';
 import { AblyHttpPlugin } from '@ably/pubsub-server/temporal';
 
+const ablyApiKey = process.env.ABLY_API_KEY;
 const worker = await Worker.create({
   // ...
-  plugins: [new AblyHttpPlugin({ clientOptions: { key: process.env.ABLY_API_KEY } })],
+  plugins: [new AblyHttpPlugin({ clientOptions: { key: ablyApiKey } })],
 });
 ```
 
@@ -200,84 +305,57 @@ export async function agentWorkflow(): Promise<void> {
 }
 ```
 
-The plugin requires `@temporalio/*` 1.18.0 or later. It can also relay a workflow's [Workflow Stream](./docs/temporal.md#relaying-workflow-streams) to Ably channels, which requires 1.27.0 or later. See the [Temporal plugin documentation](./docs/temporal.md) for setup, the supported API, retries and error handling.
+The plugin needs `@temporalio/*` 1.18.0 or later. It can also relay a workflow's
+[Workflow Stream](https://github.com/ably/ably-pubsub-js/blob/main/docs/temporal.md#relaying-workflow-streams)
+to Ably channels, which needs 1.27.0 or later. See the
+[Temporal plugin documentation](https://github.com/ably/ably-pubsub-js/blob/main/docs/temporal.md)
+for setup, the supported API, retries and error handling.
 
----
-
-## Contribute
-
-Read the [CONTRIBUTING.md](./CONTRIBUTING.md) guidelines to contribute to Ably.
-
----
-
-## Releases
-
-The [CHANGELOG.md](/ably/ably-pubsub-js/blob/main/CHANGELOG.md) contains details of the latest releases for this SDK. You can also view all Ably releases on [changelog.ably.com](https://changelog.ably.com).
-
----
-
-## Support, feedback, and troubleshooting
-
-For help or technical support, visit Ably's [support page](https://ably.com/support) or [GitHub Issues](https://github.com/ably/ably-pubsub-js/issues) for community-reported bugs and discussions.
+## Platform notes
 
 ### Chrome extensions
 
-Ably Pub/Sub works out-of-the-box in background scripts for Chrome extensions using manifest v2. However, since manifest v3 background pages are no longer supported, you will need to run Ably Pub/Sub JavaScript SDK inside a service worker.
-
-<details>
-<summary>Chrome extensions support details.</summary>
-
-If you are using this SDK in a service worker, note:
-
-- In versions of Chrome before 116, active WebSockets would not reset the 30s service worker idle timer, resulting in the client being closed prematurely.
-- In versions 116 and above, service workers will stay active as long as a client is connected.
-
-To ensure compatibility, add the following to your `manifest.json`:
-
-If you are using this SDK's realtime features, for example, WebSockets in a service worker, note:
-
-- In versions of Chrome before 116, active WebSockets would not reset the 30s service worker idle timer, resulting in the client being closed prematurely.
-- In versions 116 and above, service workers will stay active as long as a client is connected.
-
-To ensure compatibility, add the following to your `manifest.json`:
+Chrome extensions using manifest v3 have no background pages, so run the SDK in a service worker.
+Before Chrome 116, an active WebSocket did not reset the service worker's 30-second idle timer, so
+the client was closed early. From Chrome 116, the service worker stays active while the client is
+connected. Add this to your `manifest.json`:
 
 ```json
 {
-  // ...
   "minimum_chrome_version": "116"
-  // ...
 }
 ```
 
-</details>
+Manifest v2 background scripts work without changes.
 
-### "Connection limit exceeded" errors during development
+### "Connection limit exceeded" during development
 
-If you're hitting a "connection limit exceeded" error and see rising connection counts in your Ably dashboard, it's likely due to multiple realtime clients being created during development.
+A "connection limit exceeded" error, with rising connection counts in your Ably dashboard, usually
+means your app creates more realtime clients than you expect:
 
-<details>
-<summary>"Connection limit exceeded" support details.</summary>
-
-Even for `use client` components, Next.js may execute them on the server during pre-rendering. This can create unintended realtime connections from Node.js that remain open until you restart the development server.
-
-To prevent server-side connections, create the Ably client inside a `useEffect` hook so it only runs in the browser:
+- **Server-side rendering.** Next.js may run `use client` components on the server during
+  pre-rendering. Each run opens a connection from Node.js that stays open until you restart the
+  development server. Create the client inside `useEffect`, so it only runs in the browser.
+- **Re-renders.** Creating the client in a React component body opens a new connection on every
+  render. Create it once, as below, or in a provider at the layout level.
+- **Hot module replacement (HMR).** In React, Vite or Next.js, saving a file can recreate the client
+  while the old one stays connected. Create the client in a module of its own, for example
+  `ably-client.js`, and import it, so it is only recreated when that file changes.
 
 ```tsx
 'use client';
 
-import { useEffect, useState } from 'react';
-import { createClient } from '@ably/pubsub-device';
+import { useEffect, useState, type ReactNode } from 'react';
+import { createClient, type PubSubClient } from '@ably/pubsub-device';
 import { PubSubClientProvider } from '@ably/pubsub-device/react';
 
-export default function AblyClientProvider({ children }) {
-  const [client, setClient] = useState(null);
+export default function AblyClientProvider({ children }: { children: ReactNode }) {
+  const [client, setClient] = useState<PubSubClient | null>(null);
 
   useEffect(() => {
-    const ably = createClient({ authUrl: '/token', authMethod: 'POST', clientId: 'demo' });
+    const ably = createClient({ authUrl: '/ably-auth', clientId: 'me' });
     setClient(ably);
-    return () => {
-      ably.close();
-    };
+    return () => ably.close();
   }, []);
 
   if (!client) return <div>Loading...</div>;
@@ -286,79 +364,53 @@ export default function AblyClientProvider({ children }) {
 }
 ```
 
-Avoid creating the client inside [React](https://github.com/ably/ably-pubsub-js/blob/main/docs/react.md#Usage) component bodies, as this leads to a new connection on every render. Use the `useEffect` + `useState` pattern shown above, or move the client to a shared provider at the layout level.
-
-In development environments that use Hot Module Replacement (HMR), such as React, Vite, or Next.js, saving a file can recreate the realtime client, while previous instances remain connected. Over time, this leads to a growing number of active connections with each code edit. To fix: Move the client to a separate file (e.g., `ably-client.js`) and import it. This ensures the client is recreated only when that file changes.
-
-</details>
-
 ### Next.js with App Router and Turbopack
 
-If you encounter a `Failed to compile Module not found` error or warnings related to `keyv` when using Ably Pub/Sub JavaScript SDK with [Next.js](https://nextjs.org/docs/app/api-reference/next-config-js/serverComponentsExternalPackages), add the SDK to the `serverComponentsExternalPackages` list in `next.config.js`.
-
-<details>
-<summary>Next.js with App Router and Turbopack support details.</summary>
-
-The following example does so in `next.config.js`. List whichever package your Route Handlers and Server Components load — `@ably/pubsub-server` in a backend route, `@ably/pubsub-device` if a client component is being pre-rendered — together with the shared core they both load:
+A `Failed to compile Module not found` error, or warnings about `keyv`, come from Next.js bundling
+the SDK for Server Components and Route Handlers. `keyv`, a dependency of the SDK's Node.js HTTP
+client, `require`s its adapters dynamically
+(see [keyv issue 45](https://github.com/jaredwray/keyv/issues/45)), which the
+bundler cannot follow. List the package that your Route Handlers and Server Components load in
+[`serverComponentsExternalPackages`](https://nextjs.org/docs/app/api-reference/config/next-config-js/serverExternalPackages),
+so Next.js loads it with Node.js's own `require` instead:
 
 ```javascript
 const nextConfig = {
   // ...
   experimental: {
-    serverComponentsExternalPackages: ['@ably/pubsub-server', '@ably/pubsub-core'],
+    serverComponentsExternalPackages: ['@ably/pubsub-server', '@ably/pubsub-device'],
   },
 };
 ```
 
-The issue is coming from the fact that when using App Router specifically, dependencies used inside Server Components and Route Handlers will automatically be bundled by Next.js. This causes issues with some packages, usually the ones that have complex `require` statements, for example, requiring some packages dynamically during runtime. `keyv` is one of those packages as it uses `require` statement dynamically when requiring its adapters (see [code in repo](https://github.com/jaredwray/keyv/blob/main/packages/keyv/src/index.ts#L102)):
+List `@ably/pubsub-server` for a backend route, and `@ably/pubsub-device` if a client component is
+pre-rendered. On Next.js 15 and later, the option is the top-level `serverExternalPackages`. This is the recommended fix for packages with dynamic `require`s; see
+[vercel/next.js#52876](https://github.com/vercel/next.js/issues/52876). For other Next.js warnings,
+see [NextJS warnings](https://github.com/ably/ably-pubsub-js/blob/main/docs/react.md#nextjs-warnings).
 
-`keyv` ends up being one of `ably-js`'s upstream dependencies for the node.js bundle, which causes the errors above when using it with Next.js App Router.
+## Known limitations
 
-Using `serverComponentsExternalPackages` opts out from using Next.js bundling for specific packages and uses native Node.js `require` instead.
-This is a common problem in App Router for a number of packages (for example, see next.js issue [vercel/next.js#52876](https://github.com/vercel/next.js/issues/52876)), and using `serverComponentsExternalPackages` is the recommended approach here.
+- Internet Explorer, and Node.js versions below 22, are not supported. Version 1.2.x of the `ably`
+  package supports Internet Explorer 9 or later and Node.js 8.17 or later. Versions below 1.2.36 are
+  [deprecated](https://ably.com/docs/platform/deprecate/protocol-v1) from November 1, 2025.
 
-</details>
+## Further reading
 
-### General errors during development
+- [Getting started with Pub/Sub in JavaScript](https://ably.com/docs/getting-started/javascript) and [in React](https://ably.com/docs/getting-started/react)
+- [Ably Pub/Sub documentation](https://ably.com/docs/basics) and [examples](https://ably.com/examples?product=pubsub)
+- [Token authentication](https://ably.com/docs/auth/token)
+- [Migration guide](https://github.com/ably/ably-pubsub-js/blob/main/docs/migration-guides/v3/lib.md): migrating from 2.x
+- [CHANGELOG.md](https://github.com/ably/ably-pubsub-js/blob/main/CHANGELOG.md): release notes; all Ably releases are listed on [changelog.ably.com](https://changelog.ably.com)
 
-If you encounter an error such as `connection limit exceeded` during development, it may be caused by several issues.
+## Contributing
 
-<details>
-<summary>General errors support details.</summary>
+Read [CONTRIBUTING.md](https://github.com/ably/ably-pubsub-js/blob/main/CONTRIBUTING.md) before contributing.
 
-#### Server-side rendering (SSR)
+## Support, feedback and troubleshooting
 
-Create the Ably client inside a `useEffect` hook to prevent it from connecting when rendered on the server:
+For help, visit Ably's [support page](https://ably.com/support). Report bugs and compatibility
+problems on [GitHub Issues](https://github.com/ably/ably-pubsub-js/issues).
 
-```tsx
-'use client';
+## License
 
-import { useEffect, useState } from 'react';
-import { createClient } from '@ably/pubsub-device';
-
-export default function MyComponent() {
-  const [client, setClient] = useState(null);
-
-  useEffect(() => {
-    const ably = createClient({ authUrl: '/token', authMethod: 'POST', clientId: 'demo' });
-    setClient(ably);
-    return () => {
-      ably.close();
-    };
-  }, []);
-
-  if (!client) return <div>Loading...</div>;
-
-  // Use client here
-}
-```
-
-#### Component re-renders
-
-Avoid creating the client inside React component bodies, as this creates a new connection on every render. Use the `useEffect` + `useState` pattern shown above to ensure the client is created once.
-
-#### Hot module replacement (HMR)
-
-To avoid duplicate client instances caused by hot reloads, move the `createClient()` call into a separate file, for example, `ably.js` and export the client from there. This ensures a single shared instance is reused during development.
-
-</details>
+Licensed under the Apache License, Version 2.0. See [LICENSE](https://github.com/ably/ably-pubsub-js/blob/main/LICENSE).

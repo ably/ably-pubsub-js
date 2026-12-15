@@ -23,12 +23,12 @@ Two build-time choices tell the bundles apart:
 
 Built by `grunt build:core`, with esbuild and `tsc`.
 
-| File                    | Export                                       | Contents                                                              |
-| ----------------------- | -------------------------------------------- | --------------------------------------------------------------------- |
-| `build/index.js`/`.mjs` | `.`                                          | `ErrorInfo`, `PartialErrorInfo` and `EventEmitter`, for every runtime |
-| `build/*.d.ts`          | —                                            | Declarations of that runtime, emitted by `tsc`                        |
-| `index.d.mts`           | `.` (ESM)                                    | Generated from `index.d.ts`                                           |
-| `liveobjects*.d.mts`    | `./liveobjects`, `./liveobjects-types` (ESM) | Generated from their `.d.ts` counterparts                             |
+| File                    | Export                                       | Contents                                                                                   |
+| ----------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `build/index.js`/`.mjs` | `.`                                          | `ErrorInfo`, `PartialErrorInfo`, `EventEmitter` and `applyMessagePatch`, for every runtime |
+| `build/*.d.ts`          | —                                            | Declarations of that runtime, emitted by `tsc`                                             |
+| `index.d.mts`           | `.` (ESM)                                    | Generated from `index.d.ts`                                                                |
+| `liveobjects*.d.mts`    | `./liveobjects`, `./liveobjects-types` (ESM) | Generated from their `.d.ts` counterparts                                                  |
 
 The rest of the package is hand-written declarations (`ably.d.ts`, `types.d.ts`, `http.d.ts`, …), which are not built.
 

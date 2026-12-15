@@ -17,6 +17,8 @@ The API of the Ably Pub/Sub JavaScript SDK, which `@ably/pubsub-device` and `@ab
 
 It also carries the few runtime classes that those packages share: `ErrorInfo`, `PartialErrorInfo` and `EventEmitter`. There is exactly one copy of each, here, so that an error raised by any of those packages passes `instanceof ErrorInfo` against the class imported from any other. That is why it is a dependency of each per-side package rather than bundled into them.
 
+It also carries `applyMessagePatch`, the function behind `Message.applyPatch`, so that the SDKs layered on Pub/Sub can apply a `message.patch` without depending on a per-side package.
+
 Its public API surface is defined in [`ably.d.ts`](./ably.d.ts), which re-exports [`types.d.ts`](./types.d.ts) and [`http.d.ts`](./http.d.ts), and the [API reference](https://sdk.ably.com/builds/ably/ably-js/main/typedoc/) is generated from it.
 
 ## Contributing

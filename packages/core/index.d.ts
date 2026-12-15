@@ -5,7 +5,7 @@
  * Applications should install `@ably/pubsub-device` or `@ably/pubsub-server` instead. This package
  * carries no client implementation.
  */
-import { ErrorInfo as ApiErrorInfo } from './ably';
+import { ErrorInfo as ApiErrorInfo, Message as MessageClass } from './ably';
 import type { ErrorInfoValues, IConvertibleToErrorInfo } from './build/index';
 
 export * from './ably';
@@ -50,3 +50,11 @@ export type {
 // `@ably/pubsub-server`. Re-exported here as types alone, so that importing one of them as a value
 // from this package fails to compile rather than yielding `undefined` at runtime.
 export type { Message, PresenceMessage, Annotation, Crypto } from './ably';
+
+/**
+ * {@link Message.applyPatch}, as a function. `Message` is implemented only by
+ * `@ably/pubsub-device` and `@ably/pubsub-server`, but applying a patch needs no client, so the
+ * SDKs layered on Pub/Sub, which depend only on this package, can apply one with this. It is the
+ * same function that `Message.applyPatch` calls.
+ */
+export declare const applyMessagePatch: typeof MessageClass.applyPatch;

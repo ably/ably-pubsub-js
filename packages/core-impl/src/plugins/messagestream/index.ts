@@ -1,7 +1,7 @@
 import * as API from '@ably/pubsub-core/api';
 import ErrorInfo from '../../common/lib/types/errorinfo';
 import Message, { encodePatches } from '../../common/lib/types/message';
-import { applyPatch } from '../../common/lib/types/messagepatch';
+import { applyMessagePatch as applyPatch } from '@ably/pubsub-core';
 import Logger from '../../common/lib/util/logger';
 import { isNil } from '../../common/lib/util/utils';
 import Platform from '../../common/platform';

@@ -152,4 +152,46 @@ define(['chai', 'ably'], function (chai, Ably) {
       expect(await encodeOp({ op: 'remove', path: '/a', data: null })).to.deep.equal({ op: 'remove', path: '/a' });
     });
   });
+
+  // The SDKs layered on Pub/Sub depend only on @ably/pubsub-core, so it exports applyPatch as a
+  // function, and Message.applyPatch calls it. The core has no platform layer, so it handles binary
+  // data itself, and must return the type each platform decodes binary data as.
+  describe('applyMessagePatch from @ably/pubsub-core', function () {
+    const { applyMessagePatch, ErrorInfo } = require('@ably/pubsub-core');
+
+    function appendPatch(data) {
+      return { action: 'message.patch', serial: 's1', patches: { data: [{ op: 'append', data }] } };
+    }
+
+    it('patches a message as Message.applyPatch does', async function () {
+      const message = await decode({ data: '{"a":"x"}', encoding: 'json' });
+      const patch = await decodePatch({ data: [{ op: 'append', path: '/a', data: 'y' }] });
+
+      expect(applyMessagePatch(message, patch)).to.deep.equal(Message.applyPatch(message, patch));
+    });
+
+    it("throws the core's ErrorInfo", function () {
+      try {
+        applyMessagePatch({ serial: 's1', data: 1 }, { action: 'message.update', serial: 's1' });
+        expect.fail('expected an error');
+      } catch (err) {
+        expect(err).to.be.an.instanceof(ErrorInfo);
+        expect(err.code).to.equal(40000);
+      }
+    });
+
+    it('appends binary to a Buffer as a Buffer, as the Node.js client decodes binary', function () {
+      const patched = applyMessagePatch({ serial: 's1', data: Buffer.from([1, 2]) }, appendPatch(new Uint8Array([3])));
+      expect(Buffer.isBuffer(patched.data)).to.equal(true);
+      expect(patched.data).to.deep.equal(Buffer.from([1, 2, 3]));
+    });
+
+    it('appends binary to an ArrayBuffer as an ArrayBuffer, as the browser client decodes binary', function () {
+      const data = new Uint8Array([1, 2]).buffer;
+      const appended = new Uint8Array([9, 3, 9]).subarray(1, 2);
+      const patched = applyMessagePatch({ serial: 's1', data }, appendPatch(appended));
+      expect(patched.data).to.be.an.instanceof(ArrayBuffer);
+      expect(Array.from(new Uint8Array(patched.data))).to.deep.equal([1, 2, 3]);
+    });
+  });
 });

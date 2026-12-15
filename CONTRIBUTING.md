@@ -32,7 +32,7 @@ The three packages (`@ably/pubsub-core`, `@ably/pubsub-device`, `@ably/pubsub-se
 
 `packages/device` and `packages/server` are published as `@ably/pubsub-device` and `@ably/pubsub-server`. They exist so that a client can declare which side of the connection it is on, which is what determines whether its traffic counts toward an account's monthly active users.
 
-Each bundles the private implementation in `packages/core-impl`, and depends on the exact version of `@ably/pubsub-core`, which holds the API declarations and the one runtime copy of `ErrorInfo` and `EventEmitter`. Every bundle leaves `@ably/pubsub-core` external, except the CDN bundles, so that `instanceof ErrorInfo` holds across both packages and the SDKs layered on Pub/Sub.
+Each bundles the private implementation in `packages/core-impl`, and depends on the exact version of `@ably/pubsub-core`, which holds the API declarations and the one runtime copy of `ErrorInfo`, `EventEmitter` and `applyMessagePatch`. Every bundle leaves `@ably/pubsub-core` external, except the CDN bundles, so that `instanceof ErrorInfo` holds across both packages and the SDKs layered on Pub/Sub.
 
 `npm run build:packages` builds them. All four packages are npm workspaces of this repo, so `node_modules/@ably/pubsub-core` is a symlink to `packages/core` and the bundles resolve the core in the working tree rather than a published one.
 

@@ -42,6 +42,18 @@ define(['chai', 'ably'], function (chai, Ably) {
       expect(patched.data.b).to.equal(message.data.b);
     });
 
+    it('appends binary to binary data, keeping the type the platform decodes binary into', async function () {
+      const message = await decode({ data: 'AQI=', encoding: 'base64' });
+      const tail = (await decode({ data: 'Aw==', encoding: 'base64' })).data;
+      const patch = await decodePatch({ data: [] });
+      patch.patches.data.push({ op: 'append', data: tail });
+
+      const patched = Message.applyPatch(message, patch);
+
+      expect(patched.data.constructor).to.equal(message.data.constructor);
+      expect(Array.from(new Uint8Array(patched.data))).to.deep.equal([1, 2, 3]);
+    });
+
     it('patches JSON kept outside a message, removing members and elements', async function () {
       const patch = await decodePatch({
         data: [

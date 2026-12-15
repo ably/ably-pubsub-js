@@ -83,8 +83,28 @@ define(['chai'], function (chai) {
         });
       }
 
-      it('@ably/pubsub-core exports only its runtime classes', function () {
-        expect(Object.keys(PubSubCore).sort()).to.deep.equal(['ErrorInfo', 'EventEmitter', 'PartialErrorInfo']);
+      it('@ably/pubsub-core exports only its runtime', function () {
+        expect(Object.keys(PubSubCore).sort()).to.deep.equal([
+          'ErrorInfo',
+          'EventEmitter',
+          'PartialErrorInfo',
+          'applyMessagePatch',
+        ]);
+      });
+
+      // The SDKs layered on Pub/Sub patch messages with the core's export, so it must be the
+      // implementation behind the clients' `Message.applyPatch`, not a copy that could drift.
+      it("@ably/pubsub-core's applyMessagePatch applies a patch as Message.applyPatch does", function () {
+        const message = { serial: 's1', data: '{"a":"x"}' };
+        const patch = {
+          action: 'message.patch',
+          serial: 's1',
+          version: { serial: 'v2' },
+          patches: { data: [{ op: 'append', path: '/a', data: 'y' }] },
+        };
+        expect(PubSubCore.applyMessagePatch(message, patch)).to.deep.equal(
+          PubSubDevice.Message.applyPatch(message, patch),
+        );
       });
 
       it('@ably/pubsub-device has no HTTP factory', function () {

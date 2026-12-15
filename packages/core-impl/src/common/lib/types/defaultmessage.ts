@@ -1,5 +1,5 @@
 import Message, { WireMessage, fromEncoded, fromEncodedArray } from './message';
-import { applyPatch } from './messagepatch';
+import { applyMessagePatch } from '@ably/pubsub-core';
 import * as API from '@ably/pubsub-core/api';
 import Platform from 'common/platform';
 import Logger from '../util/logger';
@@ -18,7 +18,7 @@ export class DefaultMessage extends Message {
   }
 
   static applyPatch<T extends Properties<Message>>(message: T, patch: Properties<Message>): T {
-    return applyPatch(message, patch);
+    return applyMessagePatch(message, patch);
   }
 
   static fromValues(values: Properties<Message>): Message {

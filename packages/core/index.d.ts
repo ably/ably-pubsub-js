@@ -36,6 +36,12 @@ export declare class ErrorInfo extends ApiErrorInfo {
 // re-export above: the runtime `EventEmitter` class replaces the API's generic `EventEmitter`
 // interface, which remains available from `@ably/pubsub-core/api`.
 export { PartialErrorInfo, EventEmitter } from './build/index';
+
+/**
+ * Applies a `message.patch` to the message it patches, exactly as {@link Message.applyPatch} does,
+ * for the SDKs layered on Pub/Sub, which have no client's `Message` class to call it on.
+ */
+export { applyMessagePatch } from './build/index';
 export type {
   IPartialErrorInfo,
   IConvertibleToErrorInfo,

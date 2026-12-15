@@ -13,3 +13,4 @@ export type {
 export { EventEmitter } from './eventemitter';
 export type { EventEmitterOptions } from './eventemitter';
 export type { ErrorCode } from './errorcodes';
+export { applyMessagePatch } from './messagepatch';

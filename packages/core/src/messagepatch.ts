@@ -1,9 +1,10 @@
-import Platform from 'common/platform';
-import * as API from '@ably/pubsub-core/api';
-import * as Utils from '../util/utils';
+import type * as API from '../ably';
 import ErrorInfo from './errorinfo';
-import type Message from './message';
-import type { Properties } from '../util/utils';
+
+type PatchableMessage = Partial<Pick<API.Message, 'action' | 'serial' | 'data' | 'extras' | 'version'>> & {
+  encoding?: string | null;
+};
+type MessagePatch = Pick<API.Message, 'action' | 'serial' | 'patches'> & Partial<Pick<API.Message, 'version'>>;
 
 /**
  * Applies message patches, with the same result as the server.
@@ -44,7 +45,42 @@ function errUnknownOperation(op: string) {
   return patchError(`unknown message patch operation ${JSON.stringify(op)}`);
 }
 
-export function applyPatch<T extends Properties<Message>>(message: T, patch: Properties<Message>): T {
+function isObject(ob: unknown): ob is Record<string, unknown> {
+  return Object.prototype.toString.call(ob) == '[object Object]';
+}
+
+// Binary data as the SDK decodes it: a Buffer on Node.js, which is a Uint8Array, and an ArrayBuffer
+// or a view of one elsewhere
+function isBinary(value: unknown): value is ArrayBuffer | ArrayBufferView {
+  return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+}
+
+function toBytes(value: ArrayBuffer | ArrayBufferView): Uint8Array {
+  return value instanceof ArrayBuffer
+    ? new Uint8Array(value)
+    : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+}
+
+// Joins binary data into the type the SDK decodes binary into on this platform: a Buffer on
+// Node.js, and an ArrayBuffer elsewhere
+function concatBinary(a: ArrayBuffer | ArrayBufferView, b: ArrayBuffer | ArrayBufferView): unknown {
+  const NodeBuffer = (globalThis as any).Buffer;
+  if (NodeBuffer?.isBuffer(a)) {
+    return NodeBuffer.concat([a, toBytes(b)]);
+  }
+  const x = toBytes(a);
+  const y = toBytes(b);
+  const result = new Uint8Array(x.byteLength + y.byteLength);
+  result.set(x, 0);
+  result.set(y, x.byteLength);
+  return result.buffer;
+}
+
+/**
+ * Applies a `message.patch` to the message it patches. See `Message.applyPatch` in the API for its
+ * behaviour; this is the implementation behind it, shared with the SDKs layered on Pub/Sub.
+ */
+export function applyMessagePatch<T extends PatchableMessage>(message: T, patch: MessagePatch): T {
   if (patch.action !== 'message.patch') {
     throw new ErrorInfo(
       `unable to apply a ${patch.action} as a patch; only a message.patch can be applied`,
@@ -124,15 +160,15 @@ function applyToWhole(data: any, encoding: string | null | undefined, op: API.Me
         // a JSON value, which is not a string to append
         throw patchError('an append patch operation requires data that is a string or binary, not a JSON value');
       }
-      if (data == null && (typeof op.data === 'string' || Platform.BufferUtils.isBuffer(op.data))) {
+      if (data == null && (typeof op.data === 'string' || isBinary(op.data))) {
         // as with message.append, appending to no data gives the value
         return op.data;
       }
       if (!encoding && typeof data === 'string' && typeof op.data === 'string') {
         return data + op.data;
       }
-      if (!encoding && Platform.BufferUtils.isBuffer(data) && Platform.BufferUtils.isBuffer(op.data)) {
-        return Platform.BufferUtils.concat([data, op.data]);
+      if (!encoding && isBinary(data) && isBinary(op.data)) {
+        return concatBinary(data, op.data);
       }
       throw patchError(
         'an append patch operation without a path requires the message data and the operation data to both be strings, or both binary',
@@ -145,13 +181,13 @@ function applyToWhole(data: any, encoding: string | null | undefined, op: API.Me
 }
 
 function applyAtPath(data: any, op: API.MessagePatchDataOperation): any {
-  if (Platform.BufferUtils.isBuffer(op.data)) {
+  if (isBinary(op.data)) {
     throw patchError('a patch operation with a path requires data that is not binary');
   }
   if (typeof data === 'string') {
     return applyToText(data, op);
   }
-  if (Utils.isObject(data) || Array.isArray(data)) {
+  if (isObject(data) || Array.isArray(data)) {
     return applyToValue(data, op);
   }
   throw errNotContainer();
@@ -242,7 +278,7 @@ function applyToValue(root: any, op: API.MessagePatchDataOperation): any {
     }
     if (Array.isArray(child)) {
       child = child.slice();
-    } else if (Utils.isObject(child)) {
+    } else if (isObject(child)) {
       child = cloneObject(child as Record<string, unknown>);
     } else {
       throw patchError(
@@ -323,7 +359,7 @@ function applyHeaderOperations(extras: any, ops: API.MessagePatchHeaderOperation
   if (ops.length === 0) {
     return extras;
   }
-  const headers = Utils.isObject(extras?.headers) ? cloneObject(extras.headers) : {};
+  const headers = isObject(extras?.headers) ? cloneObject(extras.headers) : {};
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
     switch (op.op) {
@@ -384,7 +420,7 @@ function applyToText(doc: string, op: API.MessagePatchDataOperation): string {
   } catch {
     throw errInvalidData();
   }
-  if (!Utils.isObject(value) && !Array.isArray(value)) {
+  if (!isObject(value) && !Array.isArray(value)) {
     throw errNotContainer();
   }
   return JSON.stringify(applyToValue(value, op));

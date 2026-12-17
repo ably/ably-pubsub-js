@@ -32,10 +32,10 @@ function decodePatch(patches: any, values: any = {}): Promise<any> {
 }
 
 /**
- * Every failure of applyPatch is an ErrorInfo with statusCode 400. Its code is 40013 for an operation that cannot be
+ * Every failure of applyPatch is an ErrorInfo with statusCode 400. Its code is 40038 for an operation that cannot be
  * applied, whatever the reason (TM9e), and 40000 for a patch whose action or serial is wrong (TM9a, TM9b).
  */
-function expectRejected(message: any, patch: any, label?: string, code = 40013) {
+function expectRejected(message: any, patch: any, label?: string, code = 40038) {
   let error: any;
   try {
     Message.applyPatch(message, patch);

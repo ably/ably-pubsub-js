@@ -13,16 +13,16 @@ type MessagePatch = Pick<API.Message, 'action' | 'serial' | 'patches'> & Partial
  * A message's data arrives either decoded into JSON values, if it was published
  * with `encoding: json`, or as JSON text in a string. Operations with a path
  * follow the path through decoded values; JSON text is parsed, patched as
- * decoded values are, and written back as JSON text. An operation's JSON value
- * arrives decoded, or, in an operation built by the caller, can be JSON text
- * with `encoding: json`.
+ * decoded values are, and written back as JSON text. An operation's value is
+ * its data, which the SDK decodes on receipt as it decodes a message's data
+ * (MPD4, TM9f3h).
  */
 
 const endOfArrayToken = '-';
 
 // An operation of the patch that cannot be applied, whatever the reason (TM9e)
 function patchError(message: string): ErrorInfo {
-  return new ErrorInfo(message, 40013, 400);
+  return new ErrorInfo(message, 40038, 400);
 }
 
 function errInvalidPointer(path: string) {
@@ -81,20 +81,15 @@ export function applyMessagePatch<T extends PatchableMessage>(message: T, patch:
         throw patchError('a set patch operation requires data');
       }
       if (op.op === 'set' && !op.path) {
-        // replaces data and encoding, as a message.update would: a JSON value
-        // is decoded, and any other encoding is kept as it is
-        if (op.encoding === 'json') {
-          data = parseJSONValue(op.data);
-          encoding = undefined;
-        } else {
-          data = op.data;
-          encoding = op.encoding;
-        }
+        // replaces data and encoding, as a message.update would (TM9f2a)
+        data = op.data;
+        encoding = op.encoding;
         continue;
       }
-      if (op.encoding && op.encoding !== 'json') {
-        // the SDK leaves such a value as received, so it has no value to apply
-        throw patchError(`its data has the encoding ${JSON.stringify(op.encoding)}; only json is supported`);
+      if (op.encoding) {
+        // the SDK decodes an operation's data on receipt, so an encoding is
+        // left only on data it could not decode, which has no value to apply (TM9f1)
+        throw patchError(`its data has the encoding ${JSON.stringify(op.encoding)}, which could not be decoded`);
       }
       if (op.path) {
         data = applyAtPath(data, op);
@@ -105,7 +100,7 @@ export function applyMessagePatch<T extends PatchableMessage>(message: T, patch:
       const e = err as ErrorInfo;
       throw new ErrorInfo(
         `unable to apply data patch operation ${i} (${op.op} at ${JSON.stringify(op.path ?? '')}): ${e.message}`,
-        40013,
+        40038,
         400,
       );
     }
@@ -131,10 +126,6 @@ export function applyMessagePatch<T extends PatchableMessage>(message: T, patch:
 function applyToWhole(data: any, encoding: string | null | undefined, op: API.MessagePatchDataOperation): any {
   switch (op.op) {
     case 'append':
-      if (op.encoding) {
-        // a JSON value, which is not a string to append
-        throw patchError('an append patch operation requires data that is a string or binary, not a JSON value');
-      }
       if (data == null && (typeof op.data === 'string' || isBinary(op.data))) {
         // as with message.append, appending to no data gives the value
         return op.data;
@@ -208,26 +199,6 @@ function cloneObject(obj: Record<string, unknown>): Record<string, unknown> {
   return copy;
 }
 
-// The JSON value an operation sets, as a decoded value
-function decodedValue(op: API.MessagePatchDataOperation): unknown {
-  if (op.encoding === 'json') {
-    return parseJSONValue(op.data);
-  }
-  return op.data;
-}
-
-// A json-encoded operation value, which must be JSON text
-function parseJSONValue(text: unknown): unknown {
-  if (typeof text !== 'string') {
-    throw patchError('a set patch operation with encoding json requires data that is JSON text');
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw patchError('a set patch operation has data that is not valid JSON');
-  }
-}
-
 // Applies an operation with a path to decoded JSON values, copying each object
 // and array on the path, and returns the new root
 function applyToValue(root: any, op: API.MessagePatchDataOperation): any {
@@ -275,7 +246,7 @@ function applyToValue(root: any, op: API.MessagePatchDataOperation): any {
           `unable to ${op.op} at path ${JSON.stringify(path)}; "-" can only be used to set a new array element`,
         );
       }
-      target.push(decodedValue(op));
+      target.push(op.data);
       return newRoot;
     }
     const idx = parseIndex(last);
@@ -284,7 +255,7 @@ function applyToValue(root: any, op: API.MessagePatchDataOperation): any {
     }
     switch (op.op) {
       case 'set':
-        target[idx] = decodedValue(op);
+        target[idx] = op.data;
         break;
       case 'append':
         target[idx] = appendString(target[idx], op, path);
@@ -300,7 +271,7 @@ function applyToValue(root: any, op: API.MessagePatchDataOperation): any {
 
   switch (op.op) {
     case 'set':
-      defineOwn(target, last, decodedValue(op));
+      defineOwn(target, last, op.data);
       break;
     case 'append':
       if (!hasOwn(target, last)) {
@@ -324,7 +295,7 @@ function appendString(value: unknown, op: API.MessagePatchDataOperation, path: s
   if (typeof value !== 'string') {
     throw patchError(`unable to append at path ${JSON.stringify(path)}; the value there is not a string`);
   }
-  if (typeof op.data !== 'string' || op.encoding) {
+  if (typeof op.data !== 'string') {
     throw patchError('an append patch operation with a path requires data that is a string');
   }
   return value + op.data;

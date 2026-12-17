@@ -80,6 +80,25 @@ function isEphemeral(message: API.Message): boolean {
   return message.extras?.ephemeral === true;
 }
 
+// Returns patches as encodePatches gives them with their JSON text decoded, which is how a
+// subscriber receives them (MPD4) and so the form applyPatch applies. Fails on JSON text that is
+// not valid JSON, which can't be applied.
+function decodeJSONValues(patches: API.MessagePatches): API.MessagePatches {
+  if (!patches.data) {
+    return patches;
+  }
+  return {
+    ...patches,
+    data: patches.data.map((op) => {
+      if (op.encoding !== 'json') {
+        return op;
+      }
+      const { encoding: _encoding, ...rest } = op;
+      return { ...rest, data: JSON.parse(op.data) };
+    }),
+  };
+}
+
 /**
  * Returns the content's data in the form a repair sends it. A patch can set the
  * whole of data to a JSON value that message data can't carry: a number or
@@ -221,14 +240,16 @@ export class MessageStream implements API.MessageStream {
     this.throwIfNotWritable('patch');
     const ephemeral = isEphemeral(message);
     const patches = message.patches;
+    let encoded: API.MessagePatches | undefined;
     try {
       // the checks patchMessage runs when it sends a patch, so a patch that can't be sent is refused when it's made
       if (patches) {
-        encodePatches(patches);
+        encoded = encodePatches(patches);
       }
     } catch (err) {
       throw this.patchError(
         err,
+        40000,
         'Fix the operation the error names. A set needs a string, binary or JSON value, an append needs a string or binary with no encoding, and a remove has no data. Binary data is allowed only on an operation without a path.',
       );
     }
@@ -236,13 +257,15 @@ export class MessageStream implements API.MessageStream {
       // checked before anything changes, so a refused patch leaves the stream as it was
       let patched: API.Message;
       try {
+        // applied as a subscriber receives it, with its JSON text decoded (MPD4)
         patched = applyMessagePatch(
           { serial: this.serial, data: this.content.data, extras: this.content.extras },
-          { action: 'message.patch', serial: this.serial, patches },
+          { action: 'message.patch', serial: this.serial, patches: encoded && decodeJSONValues(encoded) },
         );
       } catch (err) {
         throw this.patchError(
           err,
+          40038,
           'Check the patch against stream.message, which holds the content the patch applies to. A path must lead into a JSON object or array in its data, and an append or remove needs the value at the path to exist. A header remove needs the header to be set. To replace data of another shape, call stream.update() instead.',
         );
       }
@@ -626,10 +649,10 @@ export class MessageStream implements API.MessageStream {
     }
   }
 
-  private patchError(err: unknown, remediation: string): ErrorInfo {
+  private patchError(err: unknown, code: 40000 | 40038, remediation: string): ErrorInfo {
     return new ErrorInfo({
       message: 'Unable to patch stream; ' + ((err as Error)?.message ?? String(err)),
-      code: 40013,
+      code,
       statusCode: 400,
       remediation,
     });

@@ -20,7 +20,7 @@ define(['chai', 'ably'], function (chai, Ably) {
     try {
       fn();
     } catch (err) {
-      expect(err.code).to.equal(40013);
+      expect(err.code).to.equal(40038);
       expect(err.statusCode).to.equal(400);
       expect(err.message).to.contain(message);
       return;
@@ -96,10 +96,13 @@ define(['chai', 'ably'], function (chai, Ably) {
       );
     });
 
-    it('rejects a set whose data is missing or is not valid JSON', async function () {
+    it('rejects a set whose data is missing or could not be decoded', async function () {
       const cases = [
-        [{ op: 'set', path: '/a', data: '{bad', encoding: 'json' }, 'data that is not valid JSON'],
-        [{ op: 'set', path: '/a', data: { x: 1 }, encoding: 'json' }, 'requires data that is JSON text'],
+        // invalid JSON text is left with its encoding when the patch is decoded (MPD4)
+        [
+          { op: 'set', path: '/a', data: '{bad', encoding: 'json' },
+          'has the encoding "json", which could not be decoded',
+        ],
         [{ op: 'set', path: '/a' }, 'a set patch operation requires data'],
       ];
       for (const [op, error] of cases) {
@@ -140,7 +143,7 @@ define(['chai', 'ably'], function (chai, Ably) {
           await encodeOp(op);
           expect.fail('expected an error for ' + JSON.stringify(op));
         } catch (err) {
-          expect(err.code).to.equal(40013, JSON.stringify(op));
+          expect(err.code).to.equal(40000, JSON.stringify(op));
           expect(err.statusCode).to.equal(400);
         }
       }
@@ -163,7 +166,7 @@ define(['chai', 'ably'], function (chai, Ably) {
         await encodeOp(patch.patches.data[0]);
         expect.fail('expected an error');
       } catch (err) {
-        expect(err.code).to.equal(40013);
+        expect(err.code).to.equal(40000);
       }
     });
 

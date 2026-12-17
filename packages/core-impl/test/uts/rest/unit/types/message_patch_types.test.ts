@@ -1,7 +1,7 @@
 /**
  * UTS: Message Patch Type Tests
  *
- * Spec points: TM5, TM2v, MPA1, MPA2, MPD2, MPD4, MPD4a, MPH2, MPU2, MPP2
+ * Spec points: TM5, TM2v, MPA1, MPA2, MPD2, MPD4, MPH2, MPU2, MPP2
  * Source: uts/rest/unit/types/message_patch_types.md
  */
 
@@ -86,7 +86,7 @@ describe('uts/rest/unit/types/message_patch_types', function () {
   });
 
   /**
-   * MPD4, MPD4a - operation values are decoded as message data is
+   * MPD4 - operation values are decoded as message data is
    */
   // UTS: rest/unit/MPD4/patch-values-decoded-0
   it('MPD4 - operation values are decoded as message data is', async function () {
@@ -106,7 +106,7 @@ describe('uts/rest/unit/types/message_patch_types', function () {
     });
     const ops = msg.patches!.data!;
 
-    // MPD4a - JSON values are decoded, whatever their type
+    // MPD4 - JSON values are decoded, whatever their type
     expect(ops[0].data).to.deep.equal({ b: 1 });
     expect(ops[0].encoding || null).to.equal(null);
     expect(ops[1].data).to.equal(42);

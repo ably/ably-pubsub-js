@@ -104,7 +104,7 @@ export const serialize = Utils.encodeBody;
 
 // Fails an operation that cannot be sent, whatever the reason (MPD3b)
 function invalidPatchOperation(index: number, reason: string): ErrorInfo {
-  return new ErrorInfo(`unable to send patch data operation ${index}: ${reason}`, 40013, 400);
+  return new ErrorInfo(`unable to send patch data operation ${index}: ${reason}`, 40000, 400);
 }
 
 // Returns a set operation's value as JSON text

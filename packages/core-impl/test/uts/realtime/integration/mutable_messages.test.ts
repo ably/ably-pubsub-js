@@ -448,7 +448,7 @@ describeEachProtocol('uts/realtime/integration/mutable_messages', function (prot
     expect(ops[1].path).to.equal('/status');
     expect(ops[1].data).to.equal('done');
     expect(ops[1].encoding || null).to.equal(null);
-    // MPD4a — JSON values are decoded
+    // MPD4 — JSON values are decoded
     expect(ops[2].op).to.equal('set');
     expect(ops[2].path).to.equal('/count');
     expect(ops[2].data).to.equal(2);

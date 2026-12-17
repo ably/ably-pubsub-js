@@ -983,7 +983,7 @@ describe('messagestream/message_stream', function () {
       client.close();
     });
 
-    it('throws 40013 and sends nothing for a patch that cannot apply to the content', async function () {
+    it('throws 40038 and sends nothing for a patch that cannot apply to the content', async function () {
       const { client, channel, mutations, waitForMutations } = await setup();
       const stream = await channel.newMessageStream({ name: 'ai', data: response() });
 
@@ -998,7 +998,7 @@ describe('messagestream/message_stream', function () {
         } catch (e) {
           err = e;
         }
-        expect(err?.code).to.equal(40013);
+        expect(err?.code).to.equal(40038);
         expect(err.statusCode).to.equal(400);
         expect(err.message).to.match(/^Unable to patch stream; /);
         expect(err.remediation).to.be.a('string');
@@ -1016,7 +1016,7 @@ describe('messagestream/message_stream', function () {
         }),
       )
         .to.throw()
-        .with.property('code', 40013);
+        .with.property('code', 40038);
       await flushAsync();
       expect(mutations().length).to.equal(0);
       expect(stream.message.data).to.deep.equal(response());
@@ -1027,20 +1027,20 @@ describe('messagestream/message_stream', function () {
       client.close();
     });
 
-    it('throws 40013 and sends nothing for a patch on data that is not JSON', async function () {
+    it('throws 40038 and sends nothing for a patch on data that is not JSON', async function () {
       const { client, channel, mutations } = await setup();
       const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
 
       expect(() => stream.patch({ patches: { data: [{ op: 'set', path: '/text', data: 'The cat' }] } }))
         .to.throw()
-        .with.property('code', 40013);
+        .with.property('code', 40038);
       await flushAsync();
       expect(mutations().length).to.equal(0);
       expect(stream.message.data).to.equal('The');
       client.close();
     });
 
-    it('throws 40013 and sends nothing for an operation that cannot be sent', async function () {
+    it('throws 40000 and sends nothing for an operation that cannot be sent', async function () {
       const { client, channel, mutations } = await setup();
       const stream = await channel.newMessageStream({ name: 'ai', data: response() });
 
@@ -1054,7 +1054,7 @@ describe('messagestream/message_stream', function () {
       ]) {
         expect(() => stream.patch({ patches: { data: [op as any] } }))
           .to.throw()
-          .with.property('code', 40013);
+          .with.property('code', 40000);
       }
       await flushAsync();
       expect(mutations().length).to.equal(0);
@@ -1073,7 +1073,7 @@ describe('messagestream/message_stream', function () {
       });
       expect(() => stream.patch({ patches: { data: [{ op: 'set', path: '/thinking' }] }, extras: { ephemeral: true } }))
         .to.throw()
-        .with.property('code', 40013);
+        .with.property('code', 40000);
       stream.patch({ patches: { data: [{ op: 'append', path: '/content/0/text', data: ' cat' }] } });
       const flushing = stream.flush();
       await waitForMutations(2);

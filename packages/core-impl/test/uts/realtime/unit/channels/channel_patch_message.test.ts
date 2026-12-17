@@ -1,7 +1,7 @@
 /**
  * UTS: RealtimeChannel PatchMessage Tests
  *
- * Spec points: RTL32b, RTL32b1, RTL32d, RTL32f, RTL32g, MPD3, MPD3e, MPD4, MPD4a, TM2v, TM9
+ * Spec points: RTL32b, RTL32b1, RTL32d, RTL32f, RTL32g, MPD3, MPD3e, MPD4, TM2v, TM9
  * Source: uts/realtime/unit/channels/channel_patch_message.md
  */
 
@@ -201,7 +201,7 @@ describe('uts/realtime/unit/channels/channel_patch_message', function () {
     const ops = msg.patches.data;
     expect(ops).to.have.length(3);
 
-    // MPD4a - JSON value is decoded
+    // MPD4 - JSON value is decoded
     expect(ops[0].op).to.equal('set');
     expect(ops[0].path).to.equal('/a');
     expect(ops[0].data).to.deep.equal({ b: 1 });

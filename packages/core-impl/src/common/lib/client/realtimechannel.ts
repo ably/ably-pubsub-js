@@ -17,7 +17,6 @@ import { ChannelOptions } from '../../types/channel';
 import { normaliseChannelOptions } from '../util/defaults';
 import { PaginatedResult } from './paginatedresource';
 import type MessageStream from '../../../plugins/messagestream';
-import type { SequencedOperation } from '../../../plugins/messagestream';
 import type { PushChannel } from 'plugins/push';
 import type { WirePresenceMessage } from '../types/presencemessage';
 import type { RealtimeObject, WireObjectMessage } from 'plugins/liveobjects';
@@ -1275,7 +1274,7 @@ class RealtimeChannel extends EventEmitter {
   async sendUpdate(
     message: Message,
     action: 'message.update' | 'message.delete' | 'message.append' | 'message.patch',
-    operation?: SequencedOperation,
+    operation?: API.MessageOperation,
     params?: Record<string, any>,
   ): Promise<API.UpdateDeleteResult> {
     if (!message.serial) {

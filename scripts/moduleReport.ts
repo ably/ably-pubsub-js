@@ -12,7 +12,7 @@ import Table from 'cli-table';
 const implDir = path.join(__dirname, '..', 'packages', 'core-impl');
 
 // The maximum size we allow for a minimal useful Realtime bundle (i.e. one that can subscribe to a channel)
-const minimalUsefulRealtimeBundleSizeThresholdsKiB = { raw: 123, gzip: 37 };
+const minimalUsefulRealtimeBundleSizeThresholdsKiB = { raw: 123.5, gzip: 37 };
 
 const baseClientNames = ['BaseHttp', 'BaseRealtime'];
 
@@ -302,6 +302,7 @@ async function checkBaseRealtimeFiles() {
     'src/common/lib/transport/protocol.ts',
     'src/common/lib/transport/transport.ts',
     // The core's runtime, which this internal bundle inlines rather than leaving external.
+    '../core/src/binary.ts',
     '../core/src/errorinfo.ts',
     '../core/src/eventemitter.ts',
     '../core/src/inspect.ts',

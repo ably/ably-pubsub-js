@@ -1,7 +1,7 @@
 import * as API from '@ably/pubsub-core/api';
 import ErrorInfo from '../../common/lib/types/errorinfo';
 import Message, { encodePatches } from '../../common/lib/types/message';
-import { applyPatch } from '../../common/lib/types/messagepatch';
+import { applyMessagePatch } from '@ably/pubsub-core';
 import Logger from '../../common/lib/util/logger';
 import { isNil } from '../../common/lib/util/utils';
 import Platform from '../../common/platform';
@@ -236,7 +236,7 @@ export class MessageStream implements API.MessageStream {
       // checked before anything changes, so a refused patch leaves the stream as it was
       let patched: API.Message;
       try {
-        patched = applyPatch(
+        patched = applyMessagePatch(
           { serial: this.serial, data: this.content.data, extras: this.content.extras },
           { action: 'message.patch', serial: this.serial, patches },
         );

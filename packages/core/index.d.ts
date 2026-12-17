@@ -36,6 +36,20 @@ export declare class ErrorInfo extends ApiErrorInfo {
 // re-export above: the runtime `EventEmitter` class replaces the API's generic `EventEmitter`
 // interface, which remains available from `@ably/pubsub-core/api`.
 export { PartialErrorInfo, EventEmitter } from './build/index';
+
+/**
+ * Applies a `message.patch` to the message it patches, exactly as {@link Message.applyPatch} does,
+ * for the SDKs layered on Pub/Sub, which have no client's `Message` class to call it on.
+ */
+export { applyMessagePatch } from './build/index';
+
+/**
+ * Helpers for binary data, as the SDK decodes it: a `Buffer` on Node.js, and an `ArrayBuffer` or a
+ * view of one elsewhere. `isBinary` tells binary data apart, `toBytes` views its bytes without
+ * copying, `concatBytes` joins it into a `Uint8Array`, and `concatBinary` joins it into the type the
+ * SDK decodes binary into on this platform, as {@link applyMessagePatch} does when it appends.
+ */
+export { isBinary, toBytes, concatBytes, concatBinary } from './build/index';
 export type {
   IPartialErrorInfo,
   IConvertibleToErrorInfo,

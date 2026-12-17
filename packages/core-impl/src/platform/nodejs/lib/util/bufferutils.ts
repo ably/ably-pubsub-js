@@ -1,3 +1,4 @@
+import { isBinary, toBytes } from '@ably/pubsub-core';
 import IBufferUtils from 'common/types/IBufferUtils';
 import crypto from 'crypto';
 
@@ -41,7 +42,7 @@ class BufferUtils implements IBufferUtils<Bufferlike, Output, ToBufferOutput> {
   /* In node, BufferUtils methods that return binary objects return a Buffer
    * for historical reasons; the browser equivalents return ArrayBuffers */
   isBuffer(buffer: unknown): buffer is Bufferlike {
-    return Buffer.isBuffer(buffer) || buffer instanceof ArrayBuffer || ArrayBuffer.isView(buffer);
+    return isBinary(buffer);
   }
 
   toArrayBuffer(buffer: Bufferlike): ArrayBuffer {
@@ -75,7 +76,7 @@ class BufferUtils implements IBufferUtils<Bufferlike, Output, ToBufferOutput> {
   }
 
   concat(buffers: Bufferlike[]): Output {
-    return Buffer.concat(buffers.map((x) => this.toBuffer(x)));
+    return Buffer.concat(buffers.map(toBytes));
   }
 
   sha256(message: Bufferlike): Output {

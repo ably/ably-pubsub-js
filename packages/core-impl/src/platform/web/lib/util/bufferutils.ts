@@ -1,4 +1,5 @@
 import Platform from 'common/platform';
+import { concatBytes, isBinary } from '@ably/pubsub-core';
 import IBufferUtils from 'common/types/IBufferUtils';
 import { hmac as hmacSha256, sha256 } from './hmac-sha256';
 
@@ -77,7 +78,7 @@ class BufferUtils implements IBufferUtils<Bufferlike, Output, ToBufferOutput> {
   }
 
   isBuffer(buffer: unknown): buffer is Bufferlike {
-    return buffer instanceof ArrayBuffer || ArrayBuffer.isView(buffer);
+    return isBinary(buffer);
   }
 
   toBuffer(buffer: Bufferlike): ToBufferOutput {
@@ -201,18 +202,7 @@ class BufferUtils implements IBufferUtils<Bufferlike, Output, ToBufferOutput> {
   }
 
   concat(buffers: Bufferlike[]): Output {
-    const sumLength = buffers.reduce((acc, v) => acc + v.byteLength, 0);
-    const result = new Uint8Array(sumLength);
-    let offset = 0;
-
-    for (const buffer of buffers) {
-      const uint8Array = this.toBuffer(buffer);
-      // see TypedArray.set for TypedArray argument https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/TypedArray/set#typedarray
-      result.set(uint8Array, offset);
-      offset += uint8Array.byteLength;
-    }
-
-    return result.buffer;
+    return concatBytes(buffers).buffer as ArrayBuffer;
   }
 
   sha256(message: Bufferlike): Output {

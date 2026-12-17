@@ -14,3 +14,4 @@ export { EventEmitter } from './eventemitter';
 export type { EventEmitterOptions } from './eventemitter';
 export type { ErrorCode } from './errorcodes';
 export { applyMessagePatch } from './messagepatch';
+export { isBinary, toBytes, concatBytes, concatBinary } from './binary';

@@ -1,5 +1,6 @@
 import type * as API from '../ably';
 import ErrorInfo from './errorinfo';
+import { concatBinary, isBinary } from './binary';
 
 type PatchableMessage = Partial<Pick<API.Message, 'action' | 'serial' | 'data' | 'extras' | 'version'>> & {
   encoding?: string | null;
@@ -47,33 +48,6 @@ function errUnknownOperation(op: string) {
 
 function isObject(ob: unknown): ob is Record<string, unknown> {
   return Object.prototype.toString.call(ob) == '[object Object]';
-}
-
-// Binary data as the SDK decodes it: a Buffer on Node.js, which is a Uint8Array, and an ArrayBuffer
-// or a view of one elsewhere
-function isBinary(value: unknown): value is ArrayBuffer | ArrayBufferView {
-  return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
-}
-
-function toBytes(value: ArrayBuffer | ArrayBufferView): Uint8Array {
-  return value instanceof ArrayBuffer
-    ? new Uint8Array(value)
-    : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-}
-
-// Joins binary data into the type the SDK decodes binary into on this platform: a Buffer on
-// Node.js, and an ArrayBuffer elsewhere
-function concatBinary(a: ArrayBuffer | ArrayBufferView, b: ArrayBuffer | ArrayBufferView): unknown {
-  const NodeBuffer = (globalThis as any).Buffer;
-  if (NodeBuffer?.isBuffer(a)) {
-    return NodeBuffer.concat([a, toBytes(b)]);
-  }
-  const x = toBytes(a);
-  const y = toBytes(b);
-  const result = new Uint8Array(x.byteLength + y.byteLength);
-  result.set(x, 0);
-  result.set(y, x.byteLength);
-  return result.buffer;
 }
 
 /**
@@ -168,7 +142,7 @@ function applyToWhole(data: any, encoding: string | null | undefined, op: API.Me
         return data + op.data;
       }
       if (!encoding && isBinary(data) && isBinary(op.data)) {
-        return concatBinary(data, op.data);
+        return concatBinary([data, op.data]);
       }
       throw patchError(
         'an append patch operation without a path requires the message data and the operation data to both be strings, or both binary',

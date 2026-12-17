@@ -89,6 +89,10 @@ define(['chai'], function (chai) {
           'EventEmitter',
           'PartialErrorInfo',
           'applyMessagePatch',
+          'concatBinary',
+          'concatBytes',
+          'isBinary',
+          'toBytes',
         ]);
       });
 

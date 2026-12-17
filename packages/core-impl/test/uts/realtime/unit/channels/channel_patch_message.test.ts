@@ -159,7 +159,7 @@ describe('uts/realtime/unit/channels/channel_patch_message', function () {
   });
 
   /**
-   * MPD4, TM2v - received MESSAGE_PATCH is delivered to subscribers with its operations as received
+   * MPD4, TM2v - received MESSAGE_PATCH is delivered to subscribers with its operations as received, other than JSON values, which are decoded
    */
   // UTS: realtime/unit/MPD4/patch-received-decoded-0
   it('MPD4 - received MESSAGE_PATCH is delivered to subscribers with its operations as received', async function () {
@@ -201,11 +201,11 @@ describe('uts/realtime/unit/channels/channel_patch_message', function () {
     const ops = msg.patches.data;
     expect(ops).to.have.length(3);
 
-    // MPD4a - JSON value stays as JSON text
+    // MPD4a - JSON value is decoded
     expect(ops[0].op).to.equal('set');
     expect(ops[0].path).to.equal('/a');
-    expect(ops[0].data).to.equal('{"b":1}');
-    expect(ops[0].encoding).to.equal('json');
+    expect(ops[0].data).to.deep.equal({ b: 1 });
+    expect(ops[0].encoding || null).to.equal(null);
 
     // MPD4 - a string without an encoding is left as it is
     expect(ops[1].data).to.equal('plain');

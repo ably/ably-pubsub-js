@@ -2633,7 +2633,7 @@ export declare interface RealtimeChannel extends EventEmitter<channelEventCallba
    *
    * Pass the message's latest version, and adopt it only once the previous writer has stopped and its writes have settled. The stream gives its first write the next sequence number after the message's. Realtime acknowledges a write whose sequence number the message has already reached without applying it. So if the message has moved on since you read it, realtime acknowledges the stream's first writes without applying them, and the stream doesn't report an error. To carry on from another {@link MessageStream}, wait for its {@link MessageStream.flush} or {@link MessageStream.close} to resolve, then pass its {@link MessageStream.message}.
    *
-   * A change made without a sequence number, such as a call to {@link RealtimeChannel.appendMessage}, keeps the message's sequence number. The stream's writes apply after that change, and the stream's next repair, if one runs, overwrites that change.
+   * A change made without a sequence number, such as a call to {@link RealtimeChannel.appendMessage} without {@link MessageOperation.sequence}, keeps the message's sequence number. The stream's writes apply after that change, and the stream's next repair, if one runs, overwrites that change.
    *
    * The channel must be configured to allow message updates and appends, enabled by a [rule](https://ably.com/docs/channels#rules).
    *
@@ -3074,7 +3074,7 @@ export interface MessageVersion {
    */
   metadata?: Record<string, string>;
   /**
-   * The message's sequence number. A message starts at 0 when it is created, and each update, delete or append made through a {@link MessageStream} that isn't ephemeral carries the next number. Realtime applies a change only when its sequence number is one more than the message's. It treats a change whose number the message has already reached as a write sent again, and acknowledges it without applying it. It refuses a change that skips a number. A change made without a sequence number keeps the message's number.
+   * The message's sequence number. A message starts at 0 when it is created. An update, delete, append or patch carries a sequence number when it sets {@link MessageOperation.sequence}, or when a {@link MessageStream} makes it and it isn't ephemeral. Realtime applies a change only when its sequence number is one more than the message's. It treats a change whose number the message has already reached as a write sent again, and acknowledges it without applying it. It refuses a change that skips a number. A change made without a sequence number keeps the message's number.
    */
   sequence?: number;
 }
@@ -3097,7 +3097,7 @@ export interface MessageAnnotations {
 }
 
 /**
- * Contains metadata about a message update or delete operation.
+ * Contains metadata about an update, delete, append or patch of a message, and an optional sequence number that realtime checks before it applies the change.
  */
 export interface MessageOperation {
   /**
@@ -3112,6 +3112,12 @@ export interface MessageOperation {
    * Optional dictionary of key-value pairs containing additional metadata about the operation.
    */
   metadata?: Record<string, string>;
+  /**
+   * Optional sequence number for the operation, sent as the new version's {@link MessageVersion.sequence}. Realtime applies the operation only when the number is one more than the message's sequence. It acknowledges the operation without applying it when the message has already reached the number. It refuses a number that skips ahead with code 40901, whose `detail.sequence` holds the message's sequence as a string of decimal digits.
+   *
+   * Realtime refuses it with code 40003 unless it is an integer from 1 to 2^53 - 1, and refuses it with code 40003 on an ephemeral message. Leave it out to apply the operation without the check. A {@link MessageStream} numbers its writes itself, so it ignores this field. Don't set it on a message that a stream is writing to: a change that takes the stream's next number makes realtime acknowledge the stream's write without applying it, and the stream doesn't report an error.
+   */
+  sequence?: number;
 }
 
 /**

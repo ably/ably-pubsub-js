@@ -9,9 +9,6 @@ import type RealtimeChannel from '../../common/lib/client/realtimechannel';
 
 type MutationAction = 'message.update' | 'message.delete' | 'message.append' | 'message.patch';
 
-/** A MessageOperation with the version.sequence the stream numbers a write with. */
-export type SequencedOperation = API.MessageOperation & { sequence?: number };
-
 /**
  * The fields of the stored message that the stream's writes change, as
  * realtime holds them once every write the producer made has applied. A repair
@@ -73,6 +70,16 @@ function storedSequence(err: ErrorInfo): number | undefined {
   }
   const sequence = Number(detail);
   return Number.isSafeInteger(sequence) ? sequence : undefined;
+}
+
+// The stream numbers its writes itself. An ephemeral write and abort()'s message carry no sequence, so a caller's would reach realtime.
+function withoutSequence(operation?: API.MessageOperation): API.MessageOperation | undefined {
+  if (!operation) {
+    return undefined;
+  }
+  const copy = { ...operation };
+  delete copy.sequence;
+  return copy;
 }
 
 // realtime treats a message as ephemeral only when extras.ephemeral is true
@@ -313,7 +320,7 @@ export class MessageStream implements API.MessageStream {
    */
   private sendAbortMessage(message: API.Message, operation?: API.MessageOperation): void {
     this.channel
-      .sendUpdate(Message.fromValues({ ...message, serial: this.serial }), 'message.update', operation)
+      .sendUpdate(Message.fromValues({ ...message, serial: this.serial }), 'message.update', withoutSequence(operation))
       .catch((err: ErrorInfo) => {
         Logger.logAction(
           this.logger,
@@ -329,7 +336,7 @@ export class MessageStream implements API.MessageStream {
     const write: Write = {
       ...fields,
       message: { ...fields.message },
-      operation: fields.operation && { ...fields.operation },
+      operation: withoutSequence(fields.operation),
       index: ++this.issued,
     };
     if (!write.ephemeral) {

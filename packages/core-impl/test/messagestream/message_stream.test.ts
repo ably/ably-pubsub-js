@@ -248,6 +248,23 @@ describe('messagestream/message_stream', function () {
     client.close();
   });
 
+  it("ignores a caller's operation.sequence on every write it sends", async function () {
+    const { client, channel, mutations, waitForMutations } = await setup();
+    const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });
+
+    stream.append({ data: ' cat' }, { description: 'token', sequence: 7 });
+    stream.append({ data: ' (thinking)', extras: { ephemeral: true } }, { sequence: 8 });
+    stream.abort({ extras: { headers: { status: 'abort' } } }, { description: 'aborted', sequence: 9 });
+    await waitForMutations(3);
+
+    expect(mutations().map((pm) => pm.messages[0].version)).to.deep.equal([
+      { description: 'token', sequence: 1 },
+      {},
+      { description: 'aborted' },
+    ]);
+    client.close();
+  });
+
   it('repairs a failed append with one update holding the full content', async function () {
     const { client, channel, mutations, ack, nack, waitForMutations } = await setup();
     const stream = await channel.newMessageStream({ name: 'ai', data: 'The' });

@@ -2,6 +2,12 @@
 
 This contains only the most important and/or user-facing changes; for a full changelog, see the commit history.
 
+## [3.4.1](https://github.com/ably/ably-pubsub-js/tree/3.4.1) (2026-12-18)
+
+[Full Changelog](https://github.com/ably/ably-pubsub-js/compare/3.4.0...3.4.1)
+
+This is an internal change. It moves `applyMessagePatch` into the internal `@ably/pubsub-core` module, so the AI Transport SDK can apply message patches with both `@ably/pubsub-server` and `@ably/pubsub-device` [#2376](https://github.com/ably/ably-pubsub-js/pull/2376)
+
 ## [3.4.0](https://github.com/ably/ably-pubsub-js/tree/3.4.0) (2026-12-08)
 
 [Full Changelog](https://github.com/ably/ably-pubsub-js/compare/3.3.0...3.4.0)

@@ -18,7 +18,7 @@ export type ChannelNameAndOptions = {
 export type ChannelNameAndContextId = Pick<ChannelNameAndOptions, 'channelName' | 'contextId'>;
 export type ChannelParameters = string | ChannelNameAndOptions;
 
-export const version = '3.4.0';
+export const version = '3.4.1';
 
 /**
  * channel options for react-hooks

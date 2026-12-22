@@ -2,7 +2,7 @@
  * UTS: Channel Delta Decoding Tests
  *
  * Spec points: RTL18, RTL18a, RTL18b, RTL18c, RTL19, RTL19a, RTL19b, RTL19c,
- *              RTL20, RTL21, PC3, PC3a
+ *              RTL19d, RTL20, RTL21, PC3, PC3a
  * Source: specification/uts/realtime/unit/channels/channel_delta_decoding.md
  *
  * Tests delta message decoding via the VCDiff plugin. In ably-js, the plugin
@@ -830,6 +830,117 @@ describe('uts/realtime/unit/channels/channel_delta_decoding', function () {
     // step in the delta message's encoding)
     expect(received[1].data).to.equal(newJsonString);
     client.close();
+  });
+
+  async function testInterleavedMessagesDoNotAffectBase(channelName: string, interleaved: any[]) {
+    const received: any[] = [];
+    let attachCount = 0;
+    const mock = new MockWebSocket({
+      onConnectionAttempt: (conn) => {
+        mock.active_connection = conn;
+        conn.respond_with_connected();
+      },
+      onMessageFromClient: (msg, conn) => {
+        if (msg.action === 10) {
+          attachCount++;
+          conn!.send_to_client({ action: 11, channel: msg.channel });
+        }
+      },
+    });
+    installMockWebSocket(mock.constructorFn);
+
+    const plugin = createRecordingPlugin();
+    const client = setupConnectedClient(mock, plugin);
+    client.connect();
+    await new Promise<void>((r) => client.connection.once('connected', r));
+
+    const channel = client.channels.get(channelName);
+    channel.subscribe((msg: any) => received.push(msg));
+    await channel.attach();
+
+    mock.active_connection!.send_to_client({
+      action: 15,
+      channel: channelName,
+      id: 'msg-1',
+      messages: [{ id: 'msg-1:0', action: 0, data: 'base payload', encoding: null }],
+    });
+    for (const msg of interleaved) {
+      mock.active_connection!.send_to_client({ channel: channelName, ...msg });
+    }
+    mock.active_connection!.send_to_client({
+      action: 15,
+      channel: channelName,
+      id: 'msg-2',
+      messages: [
+        {
+          id: 'msg-2:0',
+          action: 0,
+          data: Buffer.from('new payload').toString('base64'),
+          encoding: 'utf-8/vcdiff/base64',
+          extras: { delta: { from: 'msg-1:0', format: 'vcdiff' } },
+        },
+      ],
+    });
+    await flushAsync();
+
+    expect(received.find((msg) => msg.id === 'msg-2:0')?.data).to.equal('new payload');
+    expect(plugin.calls.length).to.equal(1);
+    expect(plugin.calls[0].base.toString()).to.equal('base payload');
+    expect(attachCount).to.equal(1);
+    client.close();
+  }
+
+  /**
+   * RTL19d - Data outside a MESSAGE ProtocolMessage does not affect the base payload
+   */
+  // UTS: realtime/unit/RTL19d/non-message-not-base-0
+  it('RTL19d - presence and annotations do not affect the base payload', async function () {
+    await testInterleavedMessagesDoNotAffectBase('test-RTL19d', [
+      {
+        action: 14,
+        id: 'presence-1',
+        presence: [{ action: 2, clientId: 'user-1', connectionId: 'conn-1', data: 'presence payload' }],
+      },
+      {
+        action: 21,
+        id: 'annotation-1',
+        annotations: [
+          {
+            action: 0,
+            type: 'com.example.reaction',
+            name: 'like',
+            clientId: 'user-1',
+            serial: 'ann-serial-1',
+            messageSerial: 'msg-serial-1',
+            data: 'annotation payload',
+          },
+        ],
+      },
+    ]);
+  });
+
+  /**
+   * RTL19d - Messages other than MESSAGE_CREATE do not affect the base payload
+   */
+  // UTS: realtime/unit/RTL19d/non-create-not-base-1
+  it('RTL19d - messages other than creates do not affect the base payload', async function () {
+    // MESSAGE_UPDATE, MESSAGE_DELETE, META, MESSAGE_SUMMARY, MESSAGE_APPEND, MESSAGE_PATCH
+    await testInterleavedMessagesDoNotAffectBase(
+      'test-RTL19d-action',
+      [1, 2, 3, 4, 5, 6].map((action) => ({
+        action: 15,
+        id: `other-${action}`,
+        messages: [
+          {
+            id: `other-${action}:0`,
+            action,
+            serial: 'msg-serial-0',
+            data: `other payload ${action}`,
+            encoding: null,
+          },
+        ],
+      })),
+    );
   });
 
   /**

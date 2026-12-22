@@ -4,7 +4,12 @@ import EventEmitter from '../util/eventemitter';
 import * as Utils from '../util/utils';
 import Logger from '../util/logger';
 import { EncodingDecodingContext, populateFieldsFromParent } from '../types/basemessage';
-import Message, { getMessagesSize, encodeArray as encodeMessagesArray, checkPatchable } from '../types/message';
+import Message, {
+  getMessagesSize,
+  encodeArray as encodeMessagesArray,
+  checkPatchable,
+  stringifyAction,
+} from '../types/message';
 import ChannelStateChange from './channelstatechange';
 import ErrorInfo, { PartialErrorInfo } from '../types/errorinfo';
 import * as API from '@ably/pubsub-core/api';
@@ -780,8 +785,7 @@ class RealtimeChannel extends EventEmitter {
         populateFieldsFromParent(message);
 
         const encoded = message.messages!,
-          firstMessage = encoded[0],
-          lastMessage = encoded[encoded.length - 1];
+          firstMessage = encoded[0];
 
         if (
           firstMessage.extras &&
@@ -801,7 +805,10 @@ class RealtimeChannel extends EventEmitter {
 
         let messages: Message[] = [];
         for (let i = 0; i < encoded.length; i++) {
-          const { decoded, err } = await encoded[i].decodeWithErr(this._decodingContext, this.logger);
+          // RTL19d: only a create may replace the stored base payload, so anything else gets a copy of the context
+          const isCreate = stringifyAction(encoded[i].action) === 'message.create';
+          const context = isCreate ? this._decodingContext : { ...this._decodingContext };
+          const { decoded, err } = await encoded[i].decodeWithErr(context, this.logger);
           messages[i] = decoded;
 
           if (err) {
@@ -820,10 +827,11 @@ class RealtimeChannel extends EventEmitter {
               default:
               // do nothing, continue decoding
             }
+          } else if (isCreate) {
+            this._lastPayload.messageId = encoded[i].id; // RTL20
           }
         }
 
-        this._lastPayload.messageId = lastMessage.id;
         this._lastPayload.protocolMessageChannelSerial = message.channelSerial;
         this.onEvent(messages);
         break;

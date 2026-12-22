@@ -15,6 +15,7 @@
  * Tests beyond the UTS spec (ably-js-specific):
  * - RTN23c - transportParams.heartbeats overrides the bounce default
  * - RTN23c1 - an unsolicited PONG is ignored
+ * - RTN23a - the idle timeout and the reconnection that follows it are logged
  */
 
 import { expect } from 'chai';
@@ -1097,6 +1098,160 @@ describe('uts/realtime/unit/connection/heartbeat', function () {
 
     expect(client.connection.state).to.equal('connected');
     expect(stateChanges).to.deep.equal([]);
+
+    client.close();
+  });
+
+  // ably-js-specific: not in the UTS spec
+  [
+    {
+      outcome: 'resumed',
+      secondConnectionId: 'conn-1',
+      expectedLog: 'Connection resumed; connectionId: conn-1',
+    },
+    {
+      outcome: 'replaced by a new one',
+      secondConnectionId: 'conn-2',
+      expectedLog: 'Connection reestablished; connectionId: conn-2 (previously: conn-1)',
+    },
+  ].forEach(({ outcome, secondConnectionId, expectedLog }) => {
+    it(`RTN23a - idle timeout and reconnection are logged when the connection is ${outcome}`, async function () {
+      const logs: { message: string; level: number }[] = [];
+      const logsMatching = (pattern: RegExp) => logs.filter(({ message }) => pattern.test(message));
+      const reconnectionLog = /Connection (resumed|reestablished)/;
+      let connectionAttemptCount = 0;
+
+      const mock = new MockWebSocket({
+        onConnectionAttempt: (conn) => {
+          connectionAttemptCount++;
+          mock.active_connection = conn;
+          conn.respond_with_connected({
+            connectionId: connectionAttemptCount === 1 ? 'conn-1' : secondConnectionId,
+            connectionDetails: {
+              connectionKey: `key-${connectionAttemptCount}`,
+              maxIdleInterval: 2000,
+              connectionStateTtl: 120000,
+            },
+          });
+        },
+      });
+      installMockWebSocket(mock.constructorFn);
+      const clock = enableFakeTimers();
+
+      const client = new Ably.Realtime({
+        key: 'appId.keyId:keySecret',
+        autoConnect: false,
+        useBinaryProtocol: false,
+        realtimeRequestTimeout: 1000,
+        logLevel: 3,
+        logHandler: (message: string, level: number) => logs.push({ message, level }),
+      } as any);
+      trackClient(client);
+
+      client.connect();
+      await pumpTimers(clock);
+      expect(client.connection.state).to.equal('connected');
+      expect(logsMatching(reconnectionLog)).to.deep.equal([]);
+
+      // Advance past maxIdleInterval + realtimeRequestTimeout, but not far enough to time out again
+      await clock.tickAsync(3200);
+      await pumpTimers(clock);
+      expect(connectionAttemptCount).to.equal(2);
+      expect(client.connection.state).to.equal('connected');
+
+      const idleLogs = logsMatching(/onIdleTimerExpire/);
+      expect(idleLogs).to.have.length(1);
+      expect(idleLogs[0].level).to.equal(1);
+      expect(idleLogs[0].message).to.match(/No activity seen from Ably in \d+ms/);
+      expect(idleLogs[0].message).to.contain('Will disconnect and reconnect automatically');
+      expect(idleLogs[0].message).to.contain('code: 80003');
+      expect(idleLogs[0].message).to.contain('connectionId: conn-1');
+
+      const reconnectionLogs = logsMatching(reconnectionLog);
+      expect(reconnectionLogs).to.have.length(1);
+      expect(reconnectionLogs[0].level).to.equal(3);
+      expect(reconnectionLogs[0].message).to.contain(expectedLog);
+
+      client.close();
+    });
+  });
+
+  // ably-js-specific: not in the UTS spec
+  it('RTN23a - a reconnection that fails on an incompatible clientId is not logged as recovered', async function () {
+    const messages: string[] = [];
+    let connectionAttemptCount = 0;
+
+    const mock = new MockWebSocket({
+      onConnectionAttempt: (conn) => {
+        connectionAttemptCount++;
+        mock.active_connection = conn;
+        conn.respond_with_connected({
+          connectionId: `conn-${connectionAttemptCount}`,
+          connectionDetails: {
+            connectionKey: `key-${connectionAttemptCount}`,
+            clientId: `client-${connectionAttemptCount}`,
+            maxIdleInterval: 2000,
+            connectionStateTtl: 120000,
+          } as any,
+        });
+      },
+    });
+    installMockWebSocket(mock.constructorFn);
+    const clock = enableFakeTimers();
+
+    const client = new Ably.Realtime({
+      key: 'appId.keyId:keySecret',
+      autoConnect: false,
+      useBinaryProtocol: false,
+      realtimeRequestTimeout: 1000,
+      logLevel: 3,
+      logHandler: (message: string) => messages.push(message),
+    } as any);
+    trackClient(client);
+
+    client.connect();
+    await pumpTimers(clock);
+    expect(client.connection.state).to.equal('connected');
+
+    await clock.tickAsync(3200);
+    await pumpTimers(clock);
+    expect(connectionAttemptCount).to.equal(2);
+    expect(client.connection.state).to.equal('failed');
+    expect(messages.filter((message) => /Connection (resumed|reestablished)/.test(message))).to.deep.equal([]);
+  });
+
+  // ably-js-specific: not in the UTS spec
+  it('RTN23a - connecting again after an explicit close is not logged as a reconnection', async function () {
+    const messages: string[] = [];
+
+    const mock = new MockWebSocket({
+      onConnectionAttempt: (conn) => {
+        mock.active_connection = conn;
+        conn.respond_with_connected();
+      },
+      onMessageFromClient: (msg, conn) => {
+        if (msg.action === actions.CLOSE) conn!.send_to_client({ action: actions.CLOSED });
+      },
+    });
+    installMockWebSocket(mock.constructorFn);
+
+    const client = new Ably.Realtime({
+      key: 'appId.keyId:keySecret',
+      autoConnect: false,
+      useBinaryProtocol: false,
+      logLevel: 3,
+      logHandler: (message: string) => messages.push(message),
+    } as any);
+    trackClient(client);
+
+    client.connect();
+    await new Promise((resolve) => client.connection.once('connected', resolve));
+    client.close();
+    await new Promise((resolve) => client.connection.once('closed', resolve));
+    client.connect();
+    await new Promise((resolve) => client.connection.once('connected', resolve));
+
+    expect(messages.filter((message) => /Connection (resumed|reestablished)/.test(message))).to.deep.equal([]);
 
     client.close();
   });

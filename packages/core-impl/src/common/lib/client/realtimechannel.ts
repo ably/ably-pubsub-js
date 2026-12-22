@@ -109,7 +109,6 @@ class RealtimeChannel extends EventEmitter {
   _decodingContext: EncodingDecodingContext;
   _lastPayload: {
     messageId?: string | null;
-    protocolMessageChannelSerial?: string | null;
     decodeFailureRecoveryInProgress: null | boolean;
   };
   /**
@@ -161,7 +160,6 @@ class RealtimeChannel extends EventEmitter {
     };
     this._lastPayload = {
       messageId: null,
-      protocolMessageChannelSerial: null,
       decodeFailureRecoveryInProgress: null,
     };
     this._attachedReceived = new EventEmitter(this.logger);
@@ -429,9 +427,6 @@ class RealtimeChannel extends EventEmitter {
     if (this.channelOptions.modes) {
       attachMsg.encodeModesToFlags(Utils.allToUpperCase(this.channelOptions.modes) as API.ChannelMode[]);
     }
-    if (this._lastPayload.decodeFailureRecoveryInProgress) {
-      attachMsg.channelSerial = this._lastPayload.protocolMessageChannelSerial;
-    }
     this.send(attachMsg);
   }
 
@@ -629,12 +624,16 @@ class RealtimeChannel extends EventEmitter {
 
   // Access to this method is synchronised by ConnectionManager#processChannelMessage, in order to synchronise access to the state stored in _decodingContext.
   async processMessage(message: ProtocolMessage): Promise<void> {
+    const previousChannelSerial = this.properties.channelSerial;
+    // RTL18c: until a decode failure recovery completes, every ATTACH must resume from before the failed message
+    const holdChannelSerial = this._lastPayload.decodeFailureRecoveryInProgress && message.action !== actions.ATTACHED;
     if (
-      message.action === actions.ATTACHED ||
-      message.action === actions.MESSAGE ||
-      message.action === actions.PRESENCE ||
-      message.action === actions.OBJECT ||
-      message.action === actions.ANNOTATION
+      !holdChannelSerial &&
+      (message.action === actions.ATTACHED ||
+        message.action === actions.MESSAGE ||
+        message.action === actions.PRESENCE ||
+        message.action === actions.OBJECT ||
+        message.action === actions.ANNOTATION)
     ) {
       // RTL15b
       this.setChannelSerial(message.channelSerial);
@@ -799,7 +798,7 @@ class RealtimeChannel extends EventEmitter {
             this.name +
             '".';
           Logger.logAction(this.logger, Logger.LOG_ERROR, 'RealtimeChannel.processMessage()', msg);
-          this._startDecodeFailureRecovery(new ErrorInfo(msg, 40018, 400));
+          this._startDecodeFailureRecovery(new ErrorInfo(msg, 40018, 400), previousChannelSerial);
           break;
         }
 
@@ -815,7 +814,7 @@ class RealtimeChannel extends EventEmitter {
             switch (err.code) {
               case 40018:
                 /* decode failure */
-                this._startDecodeFailureRecovery(err);
+                this._startDecodeFailureRecovery(err, previousChannelSerial);
                 return;
 
               case 40019: /* No vcdiff plugin passed in - no point recovering, give up */
@@ -832,7 +831,6 @@ class RealtimeChannel extends EventEmitter {
           }
         }
 
-        this._lastPayload.protocolMessageChannelSerial = message.channelSerial;
         this.onEvent(messages);
         break;
       }
@@ -875,7 +873,7 @@ class RealtimeChannel extends EventEmitter {
     }
   }
 
-  _startDecodeFailureRecovery(reason: ErrorInfo): void {
+  _startDecodeFailureRecovery(reason: ErrorInfo, resumeFrom: string | null | undefined): void {
     if (!this._lastPayload.decodeFailureRecoveryInProgress) {
       Logger.logAction(
         this.logger,
@@ -884,9 +882,8 @@ class RealtimeChannel extends EventEmitter {
         'Starting decode failure recovery process.',
       );
       this._lastPayload.decodeFailureRecoveryInProgress = true;
-      this._attach(true, reason, () => {
-        this._lastPayload.decodeFailureRecoveryInProgress = false;
-      });
+      this.properties.channelSerial = resumeFrom;
+      this._attach(true, reason);
     }
   }
 
@@ -921,6 +918,11 @@ class RealtimeChannel extends EventEmitter {
     // server to decide whether continuity can be preserved.
     if (['detached', 'failed'].includes(state)) {
       this.properties.channelSerial = null;
+    }
+
+    // Not cleared by SUSPENDED, as the ATTACH sent on retrying from there is still part of the recovery (RTL18c)
+    if (['attached', 'detached', 'failed'].includes(state)) {
+      this._lastPayload.decodeFailureRecoveryInProgress = false;
     }
 
     if (state === this.state) {

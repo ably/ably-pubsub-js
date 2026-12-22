@@ -179,4 +179,11 @@ test/uts/
       realtime_request.test.ts    # RTC9
       realtime_stats.test.ts      # RTC5
       realtime_timeouts.test.ts   # RTC7
+  channel_pool/       # Realtime channel pool of @ably/pubsub-server (RCP, channel-pool-features.md)
+    helpers/pool_harness.ts       # setup_pool and the harness functions
+    unit/                         # from uts/channel_pool/unit
+    integration/                  # from uts/channel_pool/integration
+    ably_js/                      # ably-js-specific tests, not derived from the UTS
 ```
+
+The channel pool's spec lives in `specification/specifications/channel-pool-features.md`, and its UTS in `specification/uts/channel_pool/`, which also tracks its completion in `COMPLETION.md`.

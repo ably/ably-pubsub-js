@@ -138,6 +138,24 @@ The wire protocol uses numeric operation actions and JSON-stringified `json`/`in
 
 ---
 
+### channel_pool/pool_logging: RCP12c - the realtime client logs credentials at micro level, so only the pool's own lines are checked
+
+**Spec (RCP12c)**: the pool must not include an API key, a token or a connection key in a line it logs itself. The UTS (`channel_pool/unit/RCP12c/no-credentials-in-logs-0`) checks every captured line, and allows an SDK whose `RealtimeClient` itself logs these to check the pool's own lines instead, recording the client's leak here.
+
+**ably-js behavior**: the pool's own lines are clean. The realtime client, at `logLevel` 4, logs the key in `BaseClient()` (the client options), in `WebSocketTransport.connect()` (auth params) and in the transport URI of several `ConnectionManager` lines, and logs the connection key in `Connection.close()` and `ConnectionManager.activateTransport()`. This is a deviation of the core client, not of the pool, and was already noted as out of scope in PR #2346.
+
+**Test**: `RCP12a, RCP12c - the pool logs through the log handler, without credentials` (`channel_pool/unit/pool_logging.test.ts`) asserts on the lines that contain `RealtimeChannelPool`.
+
+**Status**: open, in the core client.
+
+---
+
+### channel_pool: harness and timer conventions (not behavioral deviations)
+
+The UTS harness constructs the pool through an SDK-internal client factory; in ably-js that is the `DefaultRealtimeChannelPool` constructor. The pool's failed-client reconnect uses the global `setTimeout`, which the suite's fake clock (it patches `Platform.Config`) does not reach, so the tests that the UTS writes with `ADVANCE_TIME(failedRetryTimeout)` use a short real `failedRetryTimeout` and `pollUntil`, the "short timeouts" fallback of `docs/writing-test-specs.md`. For the same reason, `pendingReconnects` (the harness's `pending_reconnects`) reads the pool's own per-client `failedRetryTimer` rather than a fake clock's pending timers. `RCP10b/reconnect-skipped-1` uses a longer `failedRetryTimeout` (300 ms) than the other timer tests, so that the reconnect cannot fall due before the test reads its baseline attempt count; at 50 ms it did, and the test then passed for a pool that skipped RCP10b's state check.
+
+---
+
 ## Spec Points Under Review (compliant, but questioned)
 
 ### objects/realtime_object: RTO18d - additive listener registration is a questioned spec point

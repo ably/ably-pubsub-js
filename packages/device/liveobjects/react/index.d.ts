@@ -4,7 +4,7 @@
  * ```javascript
  * import { useObject } from '@ably/pubsub-device/liveobjects/react';
  *
- * const { root } = useObject();
+ * const { value, object } = useObject();
  * ```
  *
  * Register the LiveObjects plugin on the client you pass to `PubSubClientProvider`, using the plugin

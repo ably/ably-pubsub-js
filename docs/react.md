@@ -340,29 +340,7 @@ Using the hook requires:
 </ChannelProvider>
 ```
 
-Called with no arguments, `useObject` subscribes to the channel's object. `value` is a plain-data snapshot of the object (the result of [`compact()`](https://ably.com/docs/liveobjects/concepts/objects#compact)), and `object` is the live `PathObject` for the subscribed node, which you can use to navigate and to write:
-
-```jsx
-const Scoreboard = () => {
-  const { value, object } = useObject();
-
-  if (!object) return <p>Loading…</p>;
-
-  return <button onClick={() => object.get('scores').get('alice').increment(1)}>Alice: {value.scores.alice}</button>;
-};
-```
-
-Pass a selector to subscribe to a nested node instead. The selector receives the channel's object as a `PathObject` and must navigate to a descendant using `get`/`at`; the hook subscribes to the node it returns, so the component only re-renders for changes within that node. Navigating to the narrowest node you actually render is the main performance lever:
-
-```jsx
-const AliceScore = () => {
-  const { value, object } = useObject((obj) => obj.get('scores').get('alice'));
-
-  return <button onClick={() => object?.increment(1)}>Alice: {value ?? 0}</button>;
-};
-```
-
-If you're using TypeScript, annotate the selector's parameter with the shape of your channel's object and the whole navigation chain is checked at compile time — `value` and `object` are then typed from the chain with no further annotation:
+The examples below use this shape for the channel's object:
 
 ```tsx
 import { LiveCounter, LiveMap, PathObject } from '@ably/pubsub-device/liveobjects';
@@ -371,7 +349,27 @@ type Game = {
   scores: LiveMap<{ alice: LiveCounter; bob: LiveCounter }>;
   title: string;
 };
+```
 
+Called with no selector, `useObject` subscribes to the channel's object. `value` is a plain-data snapshot of the object (the result of [`compact()`](https://ably.com/docs/liveobjects/concepts/objects#compact)), and `object` is the live `PathObject` for the subscribed node, which you can use to navigate and to write. In TypeScript, pass the shape of the channel's object as a type parameter, the same one that `channel.object.get<Game>()` takes:
+
+```tsx
+const Scoreboard = () => {
+  const { value, object } = useObject<Game>();
+
+  if (!object) return <p>Loading…</p>;
+
+  return (
+    <button onClick={() => object.get('scores').get('alice').increment(1)}>Alice: {value?.scores?.alice ?? 0}</button>
+  );
+};
+```
+
+`value` stays `undefined` until the channel's object resolves, and `value.scores` is `undefined` until a client sets it, so read nested fields with optional chaining.
+
+Pass a selector to subscribe to a nested node instead. The selector receives the channel's object as a `PathObject` and must navigate to a descendant using `get`/`at`; the hook subscribes to the node it returns, so the component only re-renders for changes within that node. Navigating to the narrowest node you actually render is the main performance lever. In TypeScript, annotate the selector's parameter with the shape of your channel's object and the whole navigation chain is checked at compile time — `value` and `object` are then typed from the chain with no further annotation:
+
+```tsx
 const AliceScore = () => {
   // value: number | undefined, object: PathObject<LiveCounter> | undefined
   const { value, object } = useObject((obj: PathObject<LiveMap<Game>>) => obj.get('scores').get('alice'));
@@ -380,18 +378,18 @@ const AliceScore = () => {
 };
 ```
 
-For the no-selector form, provide the shape of the channel's object as a type parameter instead — `useObject<Game>()` — the same type parameter that `channel.object.get<Game>()` takes.
+Without a type, TypeScript types every node below the channel's object as a map, so calling `increment` on `object` doesn't compile and `value` isn't a type React can render. In JavaScript, drop the type parameter and the annotation; the examples otherwise work as written.
 
 If the object cannot be resolved — for example the `LiveObjects` plugin is missing from the client, or the channel lacks the object modes — the hook reports this through the `error` return value, which carries ably-js's own `ErrorInfo` describing the failure:
 
-```jsx
+```tsx
 const Scoreboard = () => {
-  const { value, object, error } = useObject();
+  const { value, object, error } = useObject<Game>();
 
   if (error) return <p>Objects failed to load: {error.message}</p>;
   if (!object) return <p>Loading…</p>;
 
-  return <p>Alice: {value.scores.alice}</p>;
+  return <p>Alice: {value?.scores?.alice ?? 0}</p>;
 };
 ```
 

@@ -1,7 +1,7 @@
 /**
  * UTS Integration: Delta Decoding Tests
  *
- * Spec points: PC3, PC3a, RTL18, RTL18b, RTL18c, RTL19b, RTL20
+ * Spec points: PC3, PC3a, RTL18, RTL18b, RTL18c, RTL19b, RTL19d, RTL20
  * Source: uts/realtime/integration/delta_decoding_test.md
  */
 
@@ -175,6 +175,75 @@ describeEachProtocol('uts/realtime/integration/delta_decoding', function (protoc
     }
 
     await closeAndWait(client);
+  });
+
+  /**
+   * RTL19d - Occupancy message does not affect the base payload
+   *
+   * Occupancy is used because the server still generates a delta across it. After other
+   * kinds of interleaved message, such as presence, it sends the next message in full.
+   */
+  // UTS: realtime/integration/RTL19d/occupancy-not-base-0
+  it('RTL19d - occupancy message does not affect the base payload', async function () {
+    const channelName = uniqueChannelName('delta-RTL19d');
+    const countingDecoder = makeCountingDecoder();
+
+    const client = new Ably.Realtime({
+      key: getApiKey(),
+      endpoint: SANDBOX_ENDPOINT,
+      autoConnect: false,
+      useBinaryProtocol: protocol === 'msgpack',
+      plugins: { vcdiff: countingDecoder },
+    } as any);
+    trackClient(client);
+    const otherClient = new Ably.Realtime({
+      key: getApiKey(),
+      endpoint: SANDBOX_ENDPOINT,
+      autoConnect: false,
+      useBinaryProtocol: protocol === 'msgpack',
+    });
+    trackClient(otherClient);
+
+    await Promise.all([connectAndWait(client), connectAndWait(otherClient)]);
+
+    const channel = client.channels.get(channelName, {
+      params: { delta: 'vcdiff', occupancy: 'metrics' },
+    });
+
+    const received: any[] = [];
+    let occupancyCount = 0;
+    await channel.subscribe((msg: any) => {
+      if (msg.name === '[meta]occupancy') {
+        occupancyCount++;
+      } else {
+        received.push(msg);
+      }
+    });
+
+    let reattachError: any = null;
+    channel.on('attaching', (stateChange: any) => {
+      reattachError = stateChange.reason;
+    });
+
+    await channel.publish('0', testData[0]);
+    await pollUntil(() => (received.length === 1 ? true : null), { interval: 200, timeout: 15000 });
+
+    // Attaching another client changes the occupancy, causing an occupancy message
+    const occupancyCountBefore = occupancyCount;
+    await otherClient.channels.get(channelName).attach();
+    await pollUntil(() => (occupancyCount > occupancyCountBefore ? true : null), { interval: 200, timeout: 15000 });
+
+    await channel.publish('1', testData[1]);
+    await pollUntil(() => (received.length === 2 || reattachError ? true : null), { interval: 200, timeout: 15000 });
+
+    expect(reattachError).to.be.null;
+    expect(received[0].data).to.deep.equal(testData[0]);
+    expect(received[1].data).to.deep.equal(testData[1]);
+
+    // The second message was sent as a delta, so the stored base payload was used
+    expect(countingDecoder.numberOfCalls).to.equal(1);
+
+    await Promise.all([closeAndWait(client), closeAndWait(otherClient)]);
   });
 
   /**

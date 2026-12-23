@@ -656,6 +656,7 @@ class ConnectionManager extends EventEmitter {
     this.activeProtocol = new Protocol(transport);
     this.host = transport.params.host;
 
+    const prevConnId = this.connectionId;
     const connectionKey = connectionDetails.connectionKey;
     if (connectionKey && this.connectionKey != connectionKey) {
       this.setConnection(connectionId, connectionDetails, !!error);
@@ -687,6 +688,18 @@ class ConnectionManager extends EventEmitter {
     } else {
       this.notifyState({ state: 'connected', error: error });
       this.errorReason = this.realtime.connection.errorReason = error || null;
+      /* connectionId is retained until a terminal state, so having had one means this is a reconnection. The
+       * state check excludes a transport that onConnectionDetailsUpdate() has just failed */
+      if (prevConnId && this.state === this.states.connected) {
+        Logger.logAction(
+          this.logger,
+          Logger.LOG_MINOR,
+          'ConnectionManager.activateTransport()',
+          prevConnId === connectionId
+            ? 'Connection resumed; connectionId: ' + connectionId
+            : 'Connection reestablished; connectionId: ' + connectionId + ' (previously: ' + prevConnId + ')',
+        );
+      }
     }
 
     /* Send after the connection state update, as Channels hooks into this to

@@ -1040,21 +1040,21 @@ describe('messagestream/message_stream', function () {
       client.close();
     });
 
-    it('throws 40013 and sends nothing for an operation that cannot be sent', async function () {
+    it('throws and sends nothing for an operation that cannot be sent', async function () {
       const { client, channel, mutations } = await setup();
       const stream = await channel.newMessageStream({ name: 'ai', data: response() });
 
-      for (const op of [
-        { op: 'set', path: '/count', data: BigInt(1) },
-        { op: 'set', path: '/count' },
-        { op: 'remove', path: '/content', data: 'x' },
-        { op: 'append', path: '/content/0/text', data: 1 },
-        { op: 'set', path: '/count', data: '1', encoding: 'base64' },
-        { op: 'set', path: '/count', data: new Uint8Array([1]) },
+      for (const { op, code } of [
+        { op: { op: 'set', path: '/count', data: BigInt(1) }, code: 40013 },
+        { op: { op: 'set', path: '/count' }, code: 40039 },
+        { op: { op: 'remove', path: '/content', data: 'x' }, code: 40039 },
+        { op: { op: 'append', path: '/content/0/text', data: 1 }, code: 40039 },
+        { op: { op: 'set', path: '/count', data: '1', encoding: 'base64' }, code: 40039 },
+        { op: { op: 'set', path: '/count', data: new Uint8Array([1]) }, code: 40039 },
       ]) {
         expect(() => stream.patch({ patches: { data: [op as any] } }))
           .to.throw()
-          .with.property('code', 40013);
+          .with.property('code', code);
       }
       await flushAsync();
       expect(mutations().length).to.equal(0);
@@ -1073,7 +1073,7 @@ describe('messagestream/message_stream', function () {
       });
       expect(() => stream.patch({ patches: { data: [{ op: 'set', path: '/thinking' }] }, extras: { ephemeral: true } }))
         .to.throw()
-        .with.property('code', 40013);
+        .with.property('code', 40039);
       stream.patch({ patches: { data: [{ op: 'append', path: '/content/0/text', data: ' cat' }] } });
       const flushing = stream.flush();
       await waitForMutations(2);

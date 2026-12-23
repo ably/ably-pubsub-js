@@ -230,6 +230,7 @@ export class MessageStream implements API.MessageStream {
       throw this.patchError(
         err,
         'Fix the operation the error names. A set needs a string, binary or JSON value, an append needs a string or binary with no encoding, and a remove has no data. Binary data is allowed only on an operation without a path.',
+        err instanceof ErrorInfo ? err.code : undefined,
       );
     }
     if (!ephemeral) {
@@ -626,10 +627,10 @@ export class MessageStream implements API.MessageStream {
     }
   }
 
-  private patchError(err: unknown, remediation: string): ErrorInfo {
+  private patchError(err: unknown, remediation: string, code: ErrorInfo['code'] = 40013): ErrorInfo {
     return new ErrorInfo({
       message: 'Unable to patch stream; ' + ((err as Error)?.message ?? String(err)),
-      code: 40013,
+      code,
       statusCode: 400,
       remediation,
     });

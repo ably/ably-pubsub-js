@@ -140,7 +140,7 @@ define(['chai', 'ably'], function (chai, Ably) {
           await encodeOp(op);
           expect.fail('expected an error for ' + JSON.stringify(op));
         } catch (err) {
-          expect(err.code).to.equal(40013, JSON.stringify(op));
+          expect(err.code).to.equal(40039, JSON.stringify(op));
           expect(err.statusCode).to.equal(400);
         }
       }
@@ -163,7 +163,7 @@ define(['chai', 'ably'], function (chai, Ably) {
         await encodeOp(patch.patches.data[0]);
         expect.fail('expected an error');
       } catch (err) {
-        expect(err.code).to.equal(40013);
+        expect(err.code).to.equal(40039);
       }
     });
 

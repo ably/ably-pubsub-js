@@ -32,10 +32,10 @@ function decodePatch(patches: any, values: any = {}): Promise<any> {
 }
 
 /**
- * Every failure of applyPatch is an ErrorInfo with statusCode 400. Its code is 40013 for an operation that cannot be
+ * Every failure of applyPatch is an ErrorInfo with statusCode 400. Its code is 40038 for an operation that cannot be
  * applied, whatever the reason (TM9e), and 40000 for a patch whose action or serial is wrong (TM9a, TM9b).
  */
-function expectRejected(message: any, patch: any, label?: string, code = 40013) {
+function expectRejected(message: any, patch: any, label?: string, code = 40038) {
   let error: any;
   try {
     Message.applyPatch(message, patch);
@@ -307,13 +307,11 @@ describe('uts/rest/unit/types/message_apply_patch', function () {
     expect(patchedBinary.data).to.deep.equal(Buffer.from('AQI=', 'base64'));
     expect(patchedBinary.encoding || null).to.equal(null);
 
-    // TM9f2a - set with another encoding, which is kept
-    const setEncoded = await decodePatch({
-      data: [{ op: 'set', data: 'AQI=', encoding: 'cipher+aes-128-cbc/base64' }],
-    });
+    // TM9f2a - set with an encoding that could not be decoded (RSL6b), which is kept
+    const setEncoded = await decodePatch({ data: [{ op: 'set', data: 'AQI=', encoding: 'custom/base64' }] });
     const patchedEncoded = Message.applyPatch(await decode({ data: 'hello' }), setEncoded);
     expect(patchedEncoded.data).to.deep.equal(Buffer.from('AQI=', 'base64'));
-    expect(patchedEncoded.encoding).to.equal('cipher+aes-128-cbc');
+    expect(patchedEncoded.encoding).to.equal('custom');
   });
 
   /**
@@ -333,8 +331,8 @@ describe('uts/rest/unit/types/message_apply_patch', function () {
     const appendBinary = await decodePatch({ data: [{ op: 'append', data: 'AQI=', encoding: 'base64' }] });
     expectRejected(await decode({ data: 'text' }), appendBinary, 'append binary to a string');
 
-    // TM9f2b, TM9f2c - the operation's encoding must be empty
-    const appendJson = await decodePatch({ data: [{ op: 'append', data: '"x"', encoding: 'json' }] });
+    // TM9f2b, TM9f2c - the operation's data must be a string or binary
+    const appendJson = await decodePatch({ data: [{ op: 'append', data: '1', encoding: 'json' }] });
     expectRejected(await decode({}), appendJson, 'append JSON to absent data');
     expectRejected(await decode({ data: 'text' }), appendJson, 'append JSON to a string');
   });
@@ -370,7 +368,7 @@ describe('uts/rest/unit/types/message_apply_patch', function () {
     const cases: [any, any][] = [
       [{ a: 1 }, { op: 'append', path: '/a', data: 'x' }], // TM9f3f: not a string
       [{ a: [] }, { op: 'append', path: '/a/-', data: 'x' }], // TM9f3f: "-"
-      [{ a: 'x' }, { op: 'append', path: '/a', data: '"y"', encoding: 'json' }], // TM9f3f: encoding not empty
+      [{ a: 'x' }, { op: 'append', path: '/a', data: '1', encoding: 'json' }], // TM9f3f: data is not a string
       [{ a: [] }, { op: 'remove', path: '/a/-' }], // TM9f3g: "-"
       [{ a: [] }, { op: 'set', path: '/a/0', data: 'x' }], // TM9f3e: no element 0
       [{ a: [1] }, { op: 'set', path: '/a/01', data: 'x' }], // TM9f3e: leading zero is not an index
@@ -380,7 +378,7 @@ describe('uts/rest/unit/types/message_apply_patch', function () {
       [{ a: 1 }, { op: 'set', path: '/~2', data: 'x' }], // TM9f3a: invalid "~" escape
       [{ a: 1 }, { op: 'remove', path: '/b' }], // TM9f3g: /b does not exist
       [{ a: 1 }, { op: 'move', path: '/a' }], // TM9f1: unknown op
-      [{ a: 1 }, { op: 'set', path: '/a', data: 'x', encoding: 'utf-8' }], // TM9f1: encoding not json
+      [{ a: 1 }, { op: 'set', path: '/a', data: 'x', encoding: 'custom' }], // TM9f1: encoding not json
       [{ a: 1 }, { op: 'set', path: '/a', data: 'AQI=', encoding: 'base64' }], // TM9f3i: binary value
     ];
 
@@ -396,8 +394,8 @@ describe('uts/rest/unit/types/message_apply_patch', function () {
     expectRejected(notContainer, await decodePatch({ data: [{ op: 'set', path: '/a', data: 'x' }] }));
 
     // TM9f1 - an encoding other than json cannot be applied to an append to the whole of data either
-    const appendEncoded = await decodePatch({ data: [{ op: 'append', data: 'x', encoding: 'utf-8' }] });
-    expectRejected(await decode({ data: 'text' }), appendEncoded, 'append with utf-8');
+    const appendEncoded = await decodePatch({ data: [{ op: 'append', data: 'x', encoding: 'custom' }] });
+    expectRejected(await decode({ data: 'text' }), appendEncoded, 'append with a custom encoding');
   });
 
   /**

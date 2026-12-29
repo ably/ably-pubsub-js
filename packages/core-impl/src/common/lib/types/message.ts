@@ -4,6 +4,7 @@ import {
   BaseMessage,
   encode,
   decode,
+  decodeData,
   wireToJSON,
   encodeDataForWire,
   normalizeCipherOptions,
@@ -103,7 +104,7 @@ export const serialize = Utils.encodeBody;
 
 // Fails an operation that cannot be sent, whatever the reason (MPD3b)
 function invalidPatchOperation(index: number, reason: string): ErrorInfo {
-  return new ErrorInfo(`unable to send patch data operation ${index}: ${reason}`, 40013, 400);
+  return new ErrorInfo(`unable to send patch data operation ${index}: ${reason}`, 40000, 400);
 }
 
 // Returns a set operation's value as JSON text
@@ -197,27 +198,27 @@ function patchDataOpToWire(op: API.MessagePatchDataOperation, format: Utils.Form
   return encoding ? { ...rest, data, encoding } : { ...rest, data };
 }
 
-// Returns a received data operation with its value left as received, other
-// than binary: Base64 is decoded, as it is for message data, and base64
-// removed from the end of the encoding. JSON text is not decoded, so that it
-// stays as text, nor is any other encoding inverted.
-function decodePatchDataOperation(op: API.MessagePatchDataOperation): API.MessagePatchDataOperation {
-  if (typeof op.data !== 'string' || !op.encoding) {
+// Returns a received data operation with its data decoded as message data is
+// (MPD4). A failure is logged, and leaves the data as last decoded with the
+// rest of its encoding, as for message data, so that the message is still
+// decoded. The operation has a context of its own, so that its data is not the
+// base payload for delta decoding.
+async function decodePatchDataOperation(
+  op: API.MessagePatchDataOperation,
+  inputContext: EncodingDecodingContext | ChannelOptions,
+  logger: Logger,
+): Promise<API.MessagePatchDataOperation> {
+  if (!op.encoding) {
     return op;
   }
-  const xforms = op.encoding.split('/');
-  if (xforms[xforms.length - 1] !== 'base64') {
-    return op;
-  }
-  let data: unknown;
-  try {
-    data = Platform.BufferUtils.base64Decode(op.data);
-  } catch {
-    // left as received, so the message is still decoded
-    return op;
+  const context = (inputContext as EncodingDecodingContext)?.channelOptions
+    ? { ...(inputContext as EncodingDecodingContext), baseEncodedPreviousPayload: undefined }
+    : inputContext;
+  const { data, encoding, error } = await decodeData(op.data, op.encoding, context);
+  if (error) {
+    Logger.logAction(logger, Logger.LOG_ERROR, 'WireMessage.decode()', Utils.inspectError(error));
   }
   const { encoding: _encoding, ...rest } = op;
-  const encoding = xforms.slice(0, -1).join('/');
   return encoding ? { ...rest, data, encoding } : { ...rest, data };
 }
 
@@ -354,7 +355,10 @@ export class WireMessage extends BaseMessage {
       action: stringifyAction(this.action),
     });
     if (res.patches?.data) {
-      res.patches = { ...res.patches, data: res.patches.data.map(decodePatchDataOperation) };
+      res.patches = {
+        ...res.patches,
+        data: await Promise.all(res.patches.data.map((op) => decodePatchDataOperation(op, inputContext, logger))),
+      };
     }
     let err: ErrorInfo | undefined;
     try {

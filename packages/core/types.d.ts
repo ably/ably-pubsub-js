@@ -2945,11 +2945,11 @@ export interface MessagePatchDataOperation {
    */
   path?: string;
   /**
-   * The value the operation uses, which depends on `op`: for `set`, a string, binary, or any JSON value, including an object, array, number, boolean or `null`; for `append`, a string or binary; and for `remove`, none. It can be binary only for an operation without a `path`, to append to or set the whole of binary `data`. When publishing, a `set` value that is neither a string nor binary is sent as JSON text, with an `encoding` of `json`, and `patchMessage` fails with code 40013 for data that does not suit `op`. On a received patch, a JSON value stays as JSON text, with an `encoding` of `json`, so that you can parse it into the type of the field it changes.
+   * The value the operation uses, which depends on `op`: for `set`, a string, binary, or any JSON value, including an object, array, number, boolean or `null`; for `append`, a string or binary; and for `remove`, none. It can be binary only for an operation without a `path`, to append to or set the whole of binary `data`. When publishing, a `set` value that is neither a string nor binary is sent as JSON text, with an `encoding` of `json`, and `patchMessage` fails with code 40000 for data that does not suit `op`. On a received patch, `data` is decoded as a message's `data` is, so it holds the value that was published.
    */
   data?: any;
   /**
-   * `json` if `data` is JSON text, and otherwise empty. When publishing, no other encoding is allowed. A received operation that sets the whole of `data` can carry any encoding a message's `data` can.
+   * `json` if `data` is JSON text, and otherwise empty. When publishing, no other encoding is allowed. A received operation has an empty encoding, unless its `data` could not be decoded, in which case it keeps the encoding that remains, as a message's `data` does.
    */
   encoding?: string;
 }
@@ -3200,7 +3200,7 @@ export interface MessageStream {
    *
    * A message with `extras.ephemeral` set is sent without a sequence number and is not stored, so the stream does not apply it to its content or repair it if it fails. A subscriber that applies an ephemeral patch holds content the stored message doesn't have, until the next update.
    *
-   * Throws an {@link ErrorInfo} if the stream has stopped, is closed or aborted, or has deleted its message. Throws one with code 40013, and sends nothing, if an operation can't be sent, or if the patch can't apply to the message's content, such as a path that doesn't exist.
+   * Throws an {@link ErrorInfo} if the stream has stopped, is closed or aborted, or has deleted its message. Throws one, and sends nothing, with code 40000 if an operation can't be sent, or with code 40038 if the patch can't apply to the message's content, such as a path that doesn't exist.
    *
    * @param message - A {@link Message} with the `patches` to apply. Its `serial` is ignored.
    * @param operation - An optional {@link MessageOperation} object containing metadata about the patch operation.

@@ -1,7 +1,7 @@
 /**
  * UTS: Message Patch Type Tests
  *
- * Spec points: TM5, TM2v, MPA1, MPA2, MPD2, MPD4, MPD4a, MPD4c, MPD4d, MPH2, MPU2, MPP2
+ * Spec points: TM5, TM2v, MPA1, MPA2, MPD2, MPD4, MPH2, MPU2, MPP2
  * Source: uts/rest/unit/types/message_patch_types.md
  */
 
@@ -86,10 +86,10 @@ describe('uts/rest/unit/types/message_patch_types', function () {
   });
 
   /**
-   * MPD4, MPD4a, MPD4c, MPD4d - operation values are left as received, keeping JSON values as text
+   * MPD4 - operation values are decoded as message data is
    */
   // UTS: rest/unit/MPD4/patch-values-decoded-0
-  it('MPD4 - operation values are left as received, keeping JSON values as text', async function () {
+  it('MPD4 - operation values are decoded as message data is', async function () {
     const msg = await Message.fromEncoded({
       action: 6,
       serial: 's1',
@@ -99,35 +99,35 @@ describe('uts/rest/unit/types/message_patch_types', function () {
           { op: 'set', path: '/n', data: '42', encoding: 'json' },
           { op: 'append', path: '/d', data: 'text' },
           { op: 'append', data: 'AQI=', encoding: 'base64' },
-          { op: 'set', path: '/c', data: 'x', encoding: 'utf-8' },
-          { op: 'set', data: 'AQI=', encoding: 'cipher+aes-128-cbc/base64' },
+          { op: 'append', path: '/c', data: Buffer.from('héllo').toString('base64'), encoding: 'utf-8/base64' },
+          { op: 'set', path: '/e', data: '{bad', encoding: 'json' },
         ],
       },
     });
     const ops = msg.patches!.data!;
 
-    // MPD4a - JSON values stay as JSON text, whatever their type
-    expect(ops[0].data).to.equal('{"b":1}');
-    expect(ops[0].encoding).to.equal('json');
-    expect(ops[1].data).to.equal('42');
-    expect(ops[1].encoding).to.equal('json');
+    // MPD4 - JSON values are decoded, whatever their type
+    expect(ops[0].data).to.deep.equal({ b: 1 });
+    expect(ops[0].encoding || null).to.equal(null);
+    expect(ops[1].data).to.equal(42);
+    expect(ops[1].encoding || null).to.equal(null);
 
     // MPD4 - a string without an encoding is left as it is
     expect(ops[2].data).to.equal('text');
     expect(ops[2].encoding || null).to.equal(null);
 
-    // MPD4d - binary is decoded from Base64
+    // MPD4 - binary is decoded from Base64
     expect(Buffer.isBuffer(ops[3].data)).to.equal(true);
     expect(ops[3].data).to.deep.equal(Buffer.from('AQI=', 'base64'));
     expect(ops[3].encoding || null).to.equal(null);
 
-    // MPD4c - an unexpected encoding is not inverted
-    expect(ops[4].data).to.equal('x');
-    expect(ops[4].encoding).to.equal('utf-8');
+    // MPD4 - chained transforms are decoded in reverse order
+    expect(ops[4].data).to.equal('héllo');
+    expect(ops[4].encoding || null).to.equal(null);
 
-    // MPD4d, MPD4c - only base64 is decoded, and the rest of the encoding is kept
-    expect(ops[5].data).to.deep.equal(Buffer.from('AQI=', 'base64'));
-    expect(ops[5].encoding).to.equal('cipher+aes-128-cbc');
+    // MPD4, RSL6b - a transform that fails is left, and the message is still decoded
+    expect(ops[5].data).to.equal('{bad');
+    expect(ops[5].encoding).to.equal('json');
   });
 
   /**

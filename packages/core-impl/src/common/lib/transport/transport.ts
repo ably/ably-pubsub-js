@@ -300,8 +300,16 @@ abstract class Transport extends EventEmitter {
     const sinceLast = Platform.Config.now() - this.lastActivity;
     const timeRemaining = this.maxIdleInterval - sinceLast;
     if (timeRemaining <= 0) {
-      const msg = 'No activity seen from realtime in ' + sinceLast + 'ms; assuming connection has dropped';
-      Logger.logAction(this.logger, Logger.LOG_ERROR, 'Transport.onIdleTimerExpire()', msg);
+      const msg = 'No activity seen from Ably in ' + sinceLast + 'ms; assuming connection has dropped';
+      Logger.logAction(
+        this.logger,
+        Logger.LOG_ERROR,
+        'Transport.onIdleTimerExpire()',
+        msg +
+          '. Will disconnect and reconnect automatically (code: 80003, statusCode: 408, connectionId: ' +
+          this.connectionManager.connectionId +
+          ')',
+      );
       this.disconnect(new ErrorInfo(msg, 80003, 408));
     } else {
       this.setIdleTimer(timeRemaining + 100);

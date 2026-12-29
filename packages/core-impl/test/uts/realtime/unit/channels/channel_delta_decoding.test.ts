@@ -2,7 +2,7 @@
  * UTS: Channel Delta Decoding Tests
  *
  * Spec points: RTL18, RTL18a, RTL18b, RTL18c, RTL19, RTL19a, RTL19b, RTL19c,
- *              RTL20, RTL21, PC3, PC3a
+ *              RTL19d, RTL20, RTL21, PC3, PC3a
  * Source: specification/uts/realtime/unit/channels/channel_delta_decoding.md
  *
  * Tests delta message decoding via the VCDiff plugin. In ably-js, the plugin
@@ -70,6 +70,46 @@ function createMockWithAutoAttach(channelName: string) {
     },
   });
   return mock;
+}
+
+function sendBasePresenceOccupancyAndDelta(mock: MockWebSocket, channelName: string) {
+  const conn = mock.active_connection!;
+  conn.send_to_client({
+    action: 15,
+    channel: channelName,
+    id: 'msg-1',
+    channelSerial: 'serial-100',
+    messages: [{ id: 'msg-1:0', data: 'base payload', encoding: null }],
+  });
+  // Updates the channelSerial, but not the base payload
+  conn.send_to_client({
+    action: 14,
+    channel: channelName,
+    id: 'presence-1',
+    channelSerial: 'serial-150',
+    presence: [{ action: 2, clientId: 'user-1', connectionId: 'conn-1', data: 'presence payload' }],
+  });
+  // Inband occupancy: a META message, in a ProtocolMessage with no channelSerial
+  conn.send_to_client({
+    action: 15,
+    channel: channelName,
+    id: 'meta-1',
+    messages: [{ action: 3, name: '[meta]occupancy', data: 'meta payload', encoding: null }],
+  });
+  conn.send_to_client({
+    action: 15,
+    channel: channelName,
+    id: 'msg-2',
+    channelSerial: 'serial-200',
+    messages: [
+      {
+        id: 'msg-2:0',
+        data: Buffer.from('fake-delta').toString('base64'),
+        encoding: 'vcdiff/base64',
+        extras: { delta: { from: 'msg-1:0', format: 'vcdiff' } },
+      },
+    ],
+  });
 }
 
 describe('uts/realtime/unit/channels/channel_delta_decoding', function () {
@@ -602,6 +642,119 @@ describe('uts/realtime/unit/channels/channel_delta_decoding', function () {
   });
 
   /**
+   * RTL18c - Recovery resumes from the last channelSerial before the failed message
+   */
+  // UTS: realtime/unit/RTL18c/resumes-from-last-serial-1
+  it('RTL18c - recovery resumes from the last channelSerial before the failed message', async function () {
+    const channelName = 'test-RTL18c-serial';
+    const attachMessages: any[] = [];
+
+    const mock = new MockWebSocket({
+      onConnectionAttempt: (conn) => {
+        mock.active_connection = conn;
+        conn.respond_with_connected();
+      },
+      onMessageFromClient: (msg, conn) => {
+        if (msg.action === 10) {
+          attachMessages.push(msg);
+          conn!.send_to_client({ action: 11, channel: msg.channel });
+        }
+      },
+    });
+    installMockWebSocket(mock.constructorFn);
+
+    const client = setupConnectedClient(mock, createFailingPlugin());
+    client.connect();
+    await new Promise<void>((r) => client.connection.once('connected', r));
+
+    const channel = client.channels.get(channelName);
+    await channel.attach();
+
+    sendBasePresenceOccupancyAndDelta(mock, channelName);
+    await flushAsync();
+
+    expect(attachMessages.length).to.equal(2);
+    expect(attachMessages[1].channelSerial).to.equal('serial-150');
+    client.close();
+  });
+
+  /**
+   * RTL18c - "The same channelSerial must be used for any further ATTACH sent before the
+   * recovery completes". Not in the UTS.
+   */
+  it('RTL18c - interrupted recovery still resumes from before the failed message', async function () {
+    const channelName = 'test-RTL18c-interrupted';
+    const attachMessages: any[] = [];
+
+    const mock = new MockWebSocket({
+      onConnectionAttempt: (conn) => {
+        mock.active_connection = conn;
+        conn.respond_with_connected();
+      },
+      onMessageFromClient: (msg, conn) => {
+        if (msg.action === 10) {
+          attachMessages.push(msg);
+          // Leave the first recovery attach unanswered, so that the channel becomes suspended and retries
+          if (attachMessages.length !== 2) {
+            conn!.send_to_client({
+              action: 11,
+              channel: msg.channel,
+              channelSerial: `attached-${attachMessages.length}`,
+            });
+          }
+        }
+      },
+    });
+    installMockWebSocket(mock.constructorFn);
+
+    const client = new Ably.Realtime({
+      key: 'appId.keyId:keySecret',
+      autoConnect: false,
+      useBinaryProtocol: false,
+      plugins: { vcdiff: createFailingPlugin() },
+      realtimeRequestTimeout: 50,
+      channelRetryTimeout: 10,
+    } as any);
+    trackClient(client);
+    client.connect();
+    await new Promise<void>((r) => client.connection.once('connected', r));
+
+    const channel = client.channels.get(channelName);
+    await channel.attach();
+
+    const suspended = new Promise<void>((r) => channel.once('suspended', () => r()));
+    sendBasePresenceOccupancyAndDelta(mock, channelName);
+    // Already in flight when the client started the recovery
+    mock.active_connection!.send_to_client({
+      action: 14,
+      channel: channelName,
+      id: 'presence-2',
+      channelSerial: 'serial-300',
+      presence: [{ action: 2, clientId: 'user-2', connectionId: 'conn-1' }],
+    });
+
+    await suspended;
+    await new Promise<void>((r) => channel.once('attached', () => r()));
+
+    expect(attachMessages.length).to.equal(3);
+    expect(attachMessages[1].channelSerial).to.equal('serial-150');
+    expect(attachMessages[2].channelSerial).to.equal('serial-150');
+
+    // The recovery is over, so the channelSerial is updated as normal again
+    expect(channel.properties.channelSerial).to.equal('attached-3');
+    mock.active_connection!.send_to_client({
+      action: 15,
+      channel: channelName,
+      id: 'msg-3',
+      channelSerial: 'serial-400',
+      messages: [{ id: 'msg-3:0', data: 'full payload', encoding: null }],
+    });
+    await flushAsync();
+    expect(channel.properties.channelSerial).to.equal('serial-400');
+    client.close();
+  });
+
+  /**
    * RTL18 - Only one recovery in progress at a time
    */
   // UTS: realtime/unit/RTL18/single-recovery-at-time-1
@@ -830,6 +983,117 @@ describe('uts/realtime/unit/channels/channel_delta_decoding', function () {
     // step in the delta message's encoding)
     expect(received[1].data).to.equal(newJsonString);
     client.close();
+  });
+
+  async function testInterleavedMessagesDoNotAffectBase(channelName: string, interleaved: any[]) {
+    const received: any[] = [];
+    let attachCount = 0;
+    const mock = new MockWebSocket({
+      onConnectionAttempt: (conn) => {
+        mock.active_connection = conn;
+        conn.respond_with_connected();
+      },
+      onMessageFromClient: (msg, conn) => {
+        if (msg.action === 10) {
+          attachCount++;
+          conn!.send_to_client({ action: 11, channel: msg.channel });
+        }
+      },
+    });
+    installMockWebSocket(mock.constructorFn);
+
+    const plugin = createRecordingPlugin();
+    const client = setupConnectedClient(mock, plugin);
+    client.connect();
+    await new Promise<void>((r) => client.connection.once('connected', r));
+
+    const channel = client.channels.get(channelName);
+    channel.subscribe((msg: any) => received.push(msg));
+    await channel.attach();
+
+    mock.active_connection!.send_to_client({
+      action: 15,
+      channel: channelName,
+      id: 'msg-1',
+      messages: [{ id: 'msg-1:0', action: 0, data: 'base payload', encoding: null }],
+    });
+    for (const msg of interleaved) {
+      mock.active_connection!.send_to_client({ channel: channelName, ...msg });
+    }
+    mock.active_connection!.send_to_client({
+      action: 15,
+      channel: channelName,
+      id: 'msg-2',
+      messages: [
+        {
+          id: 'msg-2:0',
+          action: 0,
+          data: Buffer.from('new payload').toString('base64'),
+          encoding: 'utf-8/vcdiff/base64',
+          extras: { delta: { from: 'msg-1:0', format: 'vcdiff' } },
+        },
+      ],
+    });
+    await flushAsync();
+
+    expect(received.find((msg) => msg.id === 'msg-2:0')?.data).to.equal('new payload');
+    expect(plugin.calls.length).to.equal(1);
+    expect(plugin.calls[0].base.toString()).to.equal('base payload');
+    expect(attachCount).to.equal(1);
+    client.close();
+  }
+
+  /**
+   * RTL19d - Data outside a MESSAGE ProtocolMessage does not affect the base payload
+   */
+  // UTS: realtime/unit/RTL19d/non-message-not-base-0
+  it('RTL19d - presence and annotations do not affect the base payload', async function () {
+    await testInterleavedMessagesDoNotAffectBase('test-RTL19d', [
+      {
+        action: 14,
+        id: 'presence-1',
+        presence: [{ action: 2, clientId: 'user-1', connectionId: 'conn-1', data: 'presence payload' }],
+      },
+      {
+        action: 21,
+        id: 'annotation-1',
+        annotations: [
+          {
+            action: 0,
+            type: 'com.example.reaction',
+            name: 'like',
+            clientId: 'user-1',
+            serial: 'ann-serial-1',
+            messageSerial: 'msg-serial-1',
+            data: 'annotation payload',
+          },
+        ],
+      },
+    ]);
+  });
+
+  /**
+   * RTL19d - Messages other than MESSAGE_CREATE do not affect the base payload
+   */
+  // UTS: realtime/unit/RTL19d/non-create-not-base-1
+  it('RTL19d - messages other than creates do not affect the base payload', async function () {
+    // MESSAGE_UPDATE, MESSAGE_DELETE, META, MESSAGE_SUMMARY, MESSAGE_APPEND, MESSAGE_PATCH
+    await testInterleavedMessagesDoNotAffectBase(
+      'test-RTL19d-action',
+      [1, 2, 3, 4, 5, 6].map((action) => ({
+        action: 15,
+        id: `other-${action}`,
+        messages: [
+          {
+            id: `other-${action}:0`,
+            action,
+            serial: 'msg-serial-0',
+            data: `other payload ${action}`,
+            encoding: null,
+          },
+        ],
+      })),
+    );
   });
 
   /**

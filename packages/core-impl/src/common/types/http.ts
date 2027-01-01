@@ -237,7 +237,7 @@ export class HttpRequester {
         if (!result) {
           return aborted();
         }
-        if (result.error && this.platformHttp.shouldFallback(result.error as ErrnoException)) {
+        if (result.error && this.shouldFallbackOnResult(result)) {
           /* unstore the fallback and start from the top with the default sequence */
           client._currentFallback = null;
           return this.doWithSignal(signal, client, method, path, headers, body, params);
@@ -264,7 +264,7 @@ export class HttpRequester {
       if (!result) {
         return aborted();
       }
-      if (result.error && this.platformHttp.shouldFallback(result.error as ErrnoException) && candidateHosts.length) {
+      if (result.error && this.shouldFallbackOnResult(result) && candidateHosts.length) {
         // TO3l6
         const elapsedTime = Platform.Config.now() - tryAHostStartedAt;
         if (elapsedTime > client.options.timeouts.httpMaxRetryDuration) {
@@ -289,6 +289,26 @@ export class HttpRequester {
       return result;
     };
     return tryAHost(hosts);
+  }
+
+  /**
+   * Whether a failed request should be retried against another host. Beyond the platform's own check of the error
+   * (`shouldFallback`), an error response served by CloudFront (a `Server: CloudFront` header with a status of 400 or
+   * above) always qualifies, since CloudFront is then masking a server-side failure (RSC15l4).
+   */
+  private shouldFallbackOnResult(result: RequestResult): boolean {
+    if (!result.error) {
+      return false;
+    }
+    if (this.platformHttp.shouldFallback(result.error as ErrnoException)) {
+      return true;
+    }
+    if (typeof result.statusCode !== 'number' || result.statusCode < 400 || !result.headers) {
+      return false;
+    }
+    const serverHeaderName = Object.keys(result.headers).find((name) => name.toLowerCase() === 'server');
+    const serverHeader = serverHeaderName === undefined ? undefined : result.headers[serverHeaderName];
+    return [serverHeader].flat().some((value) => value?.toLowerCase() === 'cloudfront');
   }
 
   /**

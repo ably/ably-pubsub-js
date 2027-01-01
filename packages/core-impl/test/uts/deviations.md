@@ -54,18 +54,6 @@ These tests assert spec behavior but are skipped by default because they are kno
 
 ---
 
-### fallback: RSC15l4 - CloudFront Server header does not trigger fallback
-
-**Spec (RSC15l4)**: A response with a `Server: CloudFront` header and HTTP status `>= 400` should trigger fallback.
-
-**ably-js behavior**: `shouldFallback` only receives the error object, not response headers. The `Server` header is not inspected anywhere in the fallback decision path.
-
-**Tests**: `RSC15l4 - CloudFront Server header triggers fallback` (unit, `rest/unit/fallback.test.ts`; also skipped at integration tier in `rest/integration/proxy/rest_fallback.test.ts`).
-
-**Issue**: [#2197](https://github.com/ably/ably-js/issues/2197)
-
----
-
 ### channels: RTL4c - errorReason not cleared on successful re-attach
 
 **Spec (RTL4c, proposed)**: When a confirmation ATTACHED is received, the channel's errorReason should be set to null.

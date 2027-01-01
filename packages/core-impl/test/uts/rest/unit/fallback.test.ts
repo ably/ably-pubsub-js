@@ -547,8 +547,6 @@ describe('uts/rest/unit/fallback', function () {
 
   // UTS: rest/unit/RSC15l4/cloudfront-error-triggers-fallback-0
   it('RSC15l4 - CloudFront Server header triggers fallback', async function () {
-    // DEVIATION: see deviations.md
-    if (!process.env.RUN_DEVIATIONS) this.skip();
     let requestCount = 0;
     const hosts: string[] = [];
 
@@ -559,7 +557,6 @@ describe('uts/rest/unit/fallback', function () {
         hosts.push(req.url.hostname);
         if (requestCount === 1) {
           // Spec: CloudFront Server header with status >= 400 should trigger fallback
-          // DEVIATION: ably-js does not inspect the Server header. See deviations.md.
           req.respond_with(
             403,
             { error: { message: 'Forbidden', code: 40300, statusCode: 403 } },
@@ -584,6 +581,81 @@ describe('uts/rest/unit/fallback', function () {
         'CloudFront 403 with Server header should trigger fallback, but ably-js threw: ' + (e as Error).message,
       );
     }
+  });
+
+  // RSC15l4 - the Server header is matched case-insensitively and applies to any status >= 400, and the check also
+  // applies to requests made against a stored fallback host (RSC15f)
+  it('RSC15l4 - CloudFront error from a stored fallback host triggers a new fallback sequence', async function () {
+    const hosts: string[] = [];
+    let requestCount = 0;
+
+    const mock = new MockHttpClient({
+      onConnectionAttempt: (conn) => conn.respond_with_success(),
+      onRequest: (req) => {
+        requestCount++;
+        hosts.push(req.url.hostname);
+        if (requestCount === 1) {
+          req.respond_with(500, { error: { message: 'Internal', code: 50000, statusCode: 500 } });
+        } else if (requestCount === 3) {
+          req.respond_with(
+            404,
+            { error: { message: 'Not found', code: 40400, statusCode: 404 } },
+            { server: 'cloudfront' },
+          );
+        } else {
+          req.respond_with(200, [1234567890000]);
+        }
+      },
+    });
+    installMockHttp(mock);
+
+    const client = new Ably.Http({ key: 'app.key:secret', useBinaryProtocol: false });
+    await client.time(); // main fails (500), a fallback host succeeds and is stored
+    const storedFallback = hosts[1];
+    expect(storedFallback).to.not.equal('main.realtime.ably.net');
+
+    const result = await client.time(); // stored fallback answers 404 via CloudFront, so the sequence restarts
+    expect(result).to.equal(1234567890000);
+    expect(hosts[2]).to.equal(storedFallback);
+    expect(hosts[3]).to.equal('main.realtime.ably.net');
+  });
+
+  it('RSC15l4 - a CloudFront Server header on a success response does not trigger fallback', async function () {
+    let requestCount = 0;
+    const mock = new MockHttpClient({
+      onConnectionAttempt: (conn) => conn.respond_with_success(),
+      onRequest: (req) => {
+        requestCount++;
+        req.respond_with(200, [1234567890000], { Server: 'CloudFront' });
+      },
+    });
+    installMockHttp(mock);
+
+    const client = new Ably.Http({ key: 'app.key:secret', useBinaryProtocol: false });
+    expect(await client.time()).to.equal(1234567890000);
+    expect(requestCount).to.equal(1);
+  });
+
+  // A 4xx from any other server is the server's own answer and is not retried
+  it('RSC15l4 - a 4xx without a CloudFront Server header does not trigger fallback', async function () {
+    let requestCount = 0;
+    const mock = new MockHttpClient({
+      onConnectionAttempt: (conn) => conn.respond_with_success(),
+      onRequest: (req) => {
+        requestCount++;
+        req.respond_with(403, { error: { message: 'Forbidden', code: 40300, statusCode: 403 } }, { Server: 'nginx' });
+      },
+    });
+    installMockHttp(mock);
+
+    const client = new Ably.Http({ key: 'app.key:secret', useBinaryProtocol: false });
+    try {
+      await client.time();
+      expect.fail('Expected time() to throw');
+    } catch (error: any) {
+      expect(error.statusCode).to.equal(403);
+    }
+    expect(requestCount).to.equal(1);
   });
 
   // ── Category C: Cached fallback expiry ────────────────────────────

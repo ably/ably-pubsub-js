@@ -96,8 +96,6 @@ describe('uts/rest/integration/proxy/rest_fallback', function () {
    */
   // UTS: rest/proxy/RSC15l4/cloudfront-header-fallback-0
   it('RSC15l4 - CloudFront Server header triggers fallback', async function () {
-    // DEVIATION: see deviations.md — ably-js does not inspect the Server response header
-    if (!process.env.RUN_DEVIATIONS) this.skip();
     session = await createProxySession({
       rules: [
         {
